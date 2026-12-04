@@ -318,7 +318,7 @@ Connection string was pasted into a chat log while coordinating with the
 pipeline side. No evidence of misuse, but rotated the neondb_owner password
 and updated .env, the GitHub Actions secret, Render's environment, and the
 pipeline side. Secrets move over direct message only, never in a commit,
-issue, PR comment, or assistant conversation.
+issue, PR comment, or chat.
 
 ## [date] — Migration 005 and the fixture rename
 
