@@ -225,6 +225,28 @@ def test_the_comment_starts_with_the_marker():
     assert bot.error_comment(ValueError("x")).startswith(bot.MARKER + "\n")
 
 
+def comment(id, body, login):
+    return {"id": id, "body": body, "user": {"login": login}}
+
+
+def test_only_the_bots_own_comment_with_the_marker_is_found():
+    marked = bot.MARKER + "\n## BreakRank"
+    assert bot.own_comment([
+        comment(1, "an ordinary comment", "github-actions[bot]"),
+        comment(2, marked, "a-person"),                 # never edited
+        comment(3, "see " + marked, "github-actions[bot]"),   # not at the start
+        comment(4, marked, "dependabot[bot]"),
+        comment(5, marked, "github-actions[bot]"),
+        comment(6, marked, "github-actions[bot]"),
+    ]) == 5
+    assert bot.own_comment([comment(2, marked, "a-person")]) is None
+    assert bot.own_comment([]) is None
+    # a deleted account, an empty body
+    assert bot.own_comment([{"id": 7, "body": marked, "user": None},
+                            {"id": 8, "body": None,
+                             "user": {"login": "github-actions[bot]"}}]) is None
+
+
 def test_the_comment_has_the_table_the_blocks_and_the_footer():
     body = bot.build_comment(sample_results())
     assert "| redis | 7.4.1 -> 8.0.0 | requirements.txt | " \

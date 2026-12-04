@@ -6,8 +6,8 @@ requirements file (`redis==7.4.1` becomes `redis==8.0.0`), it runs
 request's code and posts the result as one comment: which packages your code
 is affected by, the fixer's report, and the edits it proposes as a diff.
 
-It is in progress on the `bot/github-action` branch and has not yet been run
-on GitHub itself; see "Not yet tested" at the end.
+It is on the `bot/github-action` branch, not yet merged; what was tried on
+GitHub is under "Tested" at the end.
 
 ## What it does
 
@@ -21,8 +21,9 @@ on GitHub itself; see "Not yet tested" at the end.
 4. Posts one comment with a table (package, versions, file, result) and, for
    each package the fixer ran on, its report in a collapsed block, with the
    proposed edits in a second one when there are any. Later runs on the same pull request
-   update that comment; a second one is never posted. If a later push
-   removes every pin change, the comment is updated to say so.
+   update that comment; a second one is never posted. Only a comment
+   written by `github-actions[bot]` is updated, never a person's. If a later
+   push removes every pin change, the comment is updated to say so.
 
 The result of each package is one of four:
 
@@ -110,8 +111,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - uses: breakrank-dev/BreakRank/bot@main
+      - uses: breakrank-dev/BreakRank/bot@bot/github-action
 ```
+
+Switch to `breakrank-dev/BreakRank/bot@main` once the Action is merged.
 
 `fetch-depth: 0` is needed: the bot compares the pull request's head with
 the commit it branched from, and a shallow checkout does not have it.
@@ -129,7 +132,7 @@ All optional.
 For example:
 
 ```yaml
-      - uses: breakrank-dev/BreakRank/bot@main
+      - uses: breakrank-dev/BreakRank/bot@bot/github-action
         with:
           requirements-glob: "**/requirements*.txt, requirements/*.txt"
           python-version: "3.11"
@@ -165,9 +168,15 @@ for a machine where the `breakrank-fix` launcher cannot run.
 - Its tests are in `tests/test_bot.py` and cover the pure functions: reading
   pins from a diff, exit codes to results, building and cutting the comment.
 
-## Not yet tested
+## Tested
 
-The script's logic is tested, and `--dry-run` was run on a sample
-repository. The Action as a whole (the pipx install on a GitHub runner,
-posting and updating the comment with `gh api`) has not been run on GitHub
-yet, since this branch is not pushed.
+On the test repository `breakrank-bot-demo`:
+
+- A pin change posted one comment with the report and the proposed edits.
+- The next push updated the same comment.
+- A pull request changing only code did not trigger a run.
+- django 4.2 -> 5.0 gave "could not run": django is not in the data.
+- A Dependabot pull request (redis 7.4.1 -> 8.2.0) got its comment with the
+  default token permissions. The result was "could not run", because 8.2.0
+  is newer than the data holds.
+- The check stayed green every time.

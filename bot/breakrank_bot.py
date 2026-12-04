@@ -42,6 +42,7 @@ import tempfile
 import traceback
 
 MARKER = "<!-- breakrank-bot -->"
+BOT_LOGIN = "github-actions[bot]"   # who comments with github.token
 COMMENT_LIMIT = 60_000          # GitHub refuses a comment over 65,536
 DEFAULT_GLOB = "**/requirements*.txt"
 DEFAULT_MAX_PACKAGES = 10
@@ -511,14 +512,28 @@ def gh_api(arguments: list[str], body: str | None = None) -> str:
     return done.stdout
 
 
+def own_comment(comments: list[dict]) -> int | None:
+    """The id of the first comment that starts with the marker AND was
+    written by github-actions[bot], or None. A person's comment holding
+    the marker is never the bot's, so it is never edited."""
+    for comment in comments:
+        body = comment.get("body") or ""
+        login = (comment.get("user") or {}).get("login") or ""
+        if body.startswith(MARKER) and login == BOT_LOGIN:
+            return int(comment["id"])
+    return None
+
+
 def find_comment(repo: str, number: int) -> int | None:
     """The id of the bot's comment on the pull request, or None."""
+    # One JSON object per comment, each on one line (tojson): the id, the
+    # author and the start of the body, which is all own_comment reads.
     out = gh_api(["--paginate",
                   f"repos/{repo}/issues/{number}/comments?per_page=100",
-                  "--jq", '.[] | select((.body // "") | startswith("'
-                          + MARKER + '")) | .id'])
-    ids = [int(line) for line in out.split() if line.strip().isdigit()]
-    return ids[0] if ids else None
+                  "--jq", ".[] | {id, user: {login: .user.login}, "
+                          f'body: ((.body // "")[0:{len(MARKER)}])}} | tojson'])
+    return own_comment([json.loads(line) for line in out.splitlines()
+                        if line.strip()])
 
 
 def post(repo: str, number: int, body: str, create: bool = True) -> None:
@@ -631,7 +646,9 @@ def main(argv: list[str] | None = None) -> int:
                              "not breakrank-fix on the PATH (for a local "
                              "run: \"python -m fixer\")")
         args = ap.parse_args(argv)
-        fixer = shlex.split(args.fixer_command, posix=os.name != "nt")             if args.fixer_command else None
+        fixer = None
+        if args.fixer_command:
+            fixer = shlex.split(args.fixer_command, posix=os.name != "nt")
         try:
             max_packages = max(int(args.max_packages), 1)
         except ValueError:
