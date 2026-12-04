@@ -2,9 +2,9 @@
 
 **For: Vaibhav (ML / pipeline side)**
 
-This document is self-contained. If you paste it into an AI assistant, it has
-everything needed to act correctly without guessing. Read the context section
-first — the three changes only make sense against it.
+This document is self-contained: it has everything needed to act
+correctly without guessing. Read the context section first - the three
+changes only make sense against it.
 
 ---
 
@@ -312,14 +312,14 @@ The full contract, with the reasoning behind all eight decisions, is in
 
 ---
 
-## If you are pasting this into an AI assistant
+## Before you implement this
 
-Everything it needs is above — schema, definitions, worked examples, reference
-code. It should not need to guess at column names or invent a `is_private` rule.
+Everything you need is above — schema, definitions, worked examples, reference
+code. You should not need to guess at column names or invent an `is_private` rule.
 
-One caution: read what it produces before running it. The `is_private`
+One caution: check the code before running it. The `is_private`
 definition in particular is subtle (the "any component" part, and the `__all__`
-override), and an assistant that skims will implement the obvious
+override), and a quick reading leads to the obvious
 `symbol.startswith("_")` version, which is wrong for
 `pandas.core._internals.Block`. That single mistake would silently corrupt about
 40% of the labels — and the pipeline would run without any error at all.
