@@ -1,0 +1,47 @@
+name: BreakRank fixer on pinned upgrades
+description: >
+  When a pull request changes a name==X pin to name==Y in a requirements
+  file, run breakrank-fix for that upgrade on the project and post the
+  result as one comment. Suggests edits; never changes the branch and
+  never fails the check.
+
+inputs:
+  requirements-glob:
+    description: The requirements files read from the pull request's diff.
+    required: false
+    default: "**/requirements*.txt"
+  max-packages:
+    description: The most changed pins checked in one run; the rest are named in the comment.
+    required: false
+    default: "10"
+  python-version:
+    description: The Python the old versions' wheels are chosen for; the project's own.
+    required: false
+    default: "3.12"
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    # The fixer from this action's own checkout, so the fixer and the bot
+    # are always the same version. A failure here is not the pull
+    # request's: the bot then reports "could not run" for each package.
+    - name: Install breakrank-fix
+      shell: bash
+      run: |
+        pipx install --force "${{ github.action_path }}/.." \
+          || echo "::warning::breakrank-fix could not be installed"
+
+    # The inputs go through the environment, never into the script text.
+    - name: Run breakrank-fix on the changed pins
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BREAKRANK_REQUIREMENTS_GLOB: ${{ inputs.requirements-glob }}
+        BREAKRANK_MAX_PACKAGES: ${{ inputs.max-packages }}
+      run: |
+        python "${{ github.action_path }}/breakrank_bot.py" \
+          || echo "::warning::the BreakRank bot stopped; see the log above"
