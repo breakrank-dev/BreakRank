@@ -1,16 +1,19 @@
 "use client";
 
-import Link from "next/link";
 import { useState } from "react";
 import {
   BreakageList,
-  HonestFooter,
   NoneImportedNote,
+  Note,
   RankingBadge,
   statusNote,
   type Breakage,
 } from "../_components/breakages";
+import { CommandBlock } from "../_components/command-block";
+import { FixerSection } from "../_components/fixer-section";
+import { EmptyState, ErrorState, LoadingState } from "../_components/states";
 import { API, API_MISSING_MESSAGE, API_UNREACHABLE_MESSAGE, errorMessage } from "../_lib/api";
+import { fixerCommand } from "../_lib/fixer";
 
 type ReleaseResult = {
   version: string;
@@ -88,151 +91,179 @@ export default function Analyse() {
     : 0;
 
   return (
-    <main className="min-h-screen bg-slate-950 text-slate-100">
-      <div className="mx-auto max-w-4xl px-4 py-14 sm:px-6">
-        <header className="mb-10">
-          <Link href="/" className="text-sm text-slate-500 hover:text-slate-300">
-            ← Look up one release
-          </Link>
-          <h1 className="mt-3 text-4xl font-bold tracking-tight">Check a requirements.txt</h1>
-          <p className="mt-2 text-slate-400">
-            For each package pinned with <code className="text-slate-300">==</code>, see what changed
-            between your version and the newest one we hold, ranked within each release.
-          </p>
-        </header>
+    <div className="mx-auto w-full max-w-4xl px-4 sm:px-6">
+      <section className="pt-12 pb-8 sm:pt-16 sm:pb-10">
+        <h1 className="text-display font-semibold text-balance text-fg">Analyse a requirements.txt</h1>
+        <p className="mt-4 max-w-2xl text-lead text-muted">
+          For each package pinned with <code className="font-mono text-body text-fg">==</code>, see
+          what changed between your version and the newest one we hold, ranked within each release.
+        </p>
+      </section>
 
-        <section className="mb-8 rounded-lg border border-slate-800 bg-slate-900/40 p-5">
-          <label htmlFor="requirements" className="sr-only">
+      <section aria-label="Your requirements" className="card overflow-hidden">
+        {/* The top bar reads like a file tab: its name on the left, its size on the right. */}
+        <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-2.5">
+          <label htmlFor="requirements" className="font-mono text-small text-muted">
             requirements.txt
           </label>
-          <textarea
-            id="requirements"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            rows={10}
-            spellCheck={false}
-            placeholder={"cryptography==46.0.7\nrequests==2.32.3"}
-            className="w-full rounded-md border border-slate-700 bg-slate-950 p-3 font-mono text-sm
-                       outline-none focus:border-slate-500"
-          />
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <button
-                onClick={analyse}
-                disabled={loading}
-                className="rounded-md bg-slate-100 px-5 py-2 text-sm font-medium text-slate-900
-                           hover:bg-white disabled:opacity-50"
-              >
-                {loading ? "Analysing…" : "Analyse"}
-              </button>
-              <button
-                onClick={() => setText(EXAMPLE)}
-                className="rounded-full border border-slate-700 px-3 py-1 text-xs text-slate-300
-                           hover:border-slate-500 hover:text-slate-100"
-              >
-                Use an example
-              </button>
-            </div>
-            <span className={`text-xs ${text.length > MAX_CHARS ? "text-amber-300" : "text-slate-600"}`}>
-              {text.length.toLocaleString()} / {MAX_CHARS.toLocaleString()}
-            </span>
-          </div>
-        </section>
+          <span
+            className={`font-mono text-micro tabular-nums ${
+              text.length > MAX_CHARS ? "text-notice" : "text-faint"
+            }`}
+          >
+            {text.length.toLocaleString()} / {MAX_CHARS.toLocaleString()}
+          </span>
+        </div>
+        <textarea
+          id="requirements"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          rows={10}
+          spellCheck={false}
+          autoCapitalize="none"
+          placeholder={"cryptography==46.0.7\nrequests==2.32.3"}
+          className="block w-full resize-y bg-ink p-4 font-mono text-base text-fg outline-none
+                     placeholder:text-faint focus:ring-1 focus:ring-accent focus:ring-inset sm:text-small"
+        />
+        <div className="flex flex-wrap items-center gap-3 border-t border-line p-4">
+          <button type="button" onClick={analyse} disabled={loading} className="btn-primary">
+            {loading ? "Analysing…" : "Analyse"}
+          </button>
+          <button type="button" onClick={() => setText(EXAMPLE)} className="chip">
+            Use an example
+          </button>
+        </div>
+      </section>
 
-        {loading && (
-          <p className="text-sm text-slate-400">
-            Analysing… the API sleeps on the free tier, so the first request can take up to a minute.
-          </p>
-        )}
+      <div className="mt-8">
+        {loading && <LoadingState label="Analysing your requirements…" />}
 
-        {error && (
-          <div className="rounded-lg border border-amber-900/60 bg-amber-950/20 p-5">
-            <p className="text-sm text-amber-200">{error}</p>
-          </div>
+        {error && <ErrorState message={error} />}
+
+        {!data && !error && !loading && (
+          <EmptyState>
+            Paste a requirements.txt above to see what changed since the versions you pin.
+          </EmptyState>
         )}
 
         {data && (
-          <section className="space-y-10">
-            <p className="text-sm text-slate-400">
+          <section aria-label="Results" className="space-y-8">
+            <p className="text-body text-muted">
               {pinnedCount} pinned {pinnedCount === 1 ? "package" : "packages"}:{" "}
-              <span className="text-slate-200">{data.packages.length} with newer releases</span>,{" "}
+              <span className="font-medium text-fg">{data.packages.length} with newer releases</span>,{" "}
               {data.up_to_date.length} up to date, {data.not_tracked.length} not tracked.
               {data.skipped.length > 0 &&
                 ` ${data.skipped.length} ${data.skipped.length === 1 ? "line" : "lines"} skipped.`}
             </p>
 
-            {data.packages.map((p) => (
-              <article key={p.package} className="rounded-lg border border-slate-800 p-5">
-                <h2 className="text-xl font-semibold">
-                  {p.package}{" "}
-                  <span className="font-mono text-base text-slate-400">
-                    {p.current} → {p.latest}
-                  </span>
-                </h2>
-                <p className="mt-1 text-sm text-slate-500">
-                  {p.releases.length} newer {p.releases.length === 1 ? "release" : "releases"}, newest
-                  first. Each list is ranked within its own release.
-                  {p.older_releases_not_shown > 0 &&
-                    ` ${p.older_releases_not_shown} older ${
-                      p.older_releases_not_shown === 1 ? "release is" : "releases are"
-                    } not shown.`}
-                </p>
+            {data.packages.map((p) => {
+              const command = fixerCommand(p.package, p.current, p.latest);
+              return (
+                <article key={p.package} className="card overflow-hidden">
+                  <header className="border-b border-line p-4 sm:p-5">
+                    <h2 className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-title font-semibold text-fg">
+                      {p.package}
+                      <span className="font-mono text-body font-normal text-muted">
+                        {p.current} <span className="text-accent">→</span> {p.latest}
+                      </span>
+                    </h2>
+                    <p className="mt-1.5 text-small text-muted">
+                      {p.releases.length} newer {p.releases.length === 1 ? "release" : "releases"}, newest
+                      first. Each list is ranked within its own release.
+                      {p.older_releases_not_shown > 0 &&
+                        ` ${p.older_releases_not_shown} older ${
+                          p.older_releases_not_shown === 1 ? "release is" : "releases are"
+                        } not shown.`}
+                    </p>
 
-                <div className="mt-6 space-y-8">
-                  {p.releases.map((r) => (
-                    <section key={r.version}>
-                      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-                        <h3 className="font-mono text-slate-200">{r.version}</h3>
-                        <div className="flex items-center gap-3 text-xs text-slate-500">
-                          {r.total > 0 && (
-                            <span>
-                              top {r.breakages.length} of {r.total.toLocaleString()}
-                            </span>
-                          )}
-                          {r.total > 0 && <RankingBadge ranking={r.ranking} />}
+                    {command && (
+                      <div className="mt-4">
+                        <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                          <p className="label">Fix it on your machine</p>
+                          <a href="#fix" className="text-micro text-muted underline decoration-line-strong underline-offset-4 transition-colors hover:text-fg hover:decoration-accent">
+                            How to install breakrank-fix
+                          </a>
                         </div>
+                        <CommandBlock command={command} what={`the fixer command for ${p.package}`} />
                       </div>
+                    )}
+                  </header>
 
-                      {r.total === 0 ? (
-                        <p className="rounded-lg border border-slate-800 bg-slate-900/40 p-4 text-sm text-slate-300">
-                          {statusNote(r.analysis_status)}
-                        </p>
-                      ) : (
-                        <>
-                          {r.n_imported === 0 && <NoneImportedNote total={r.total} />}
-                          <BreakageList items={r.breakages} />
-                        </>
-                      )}
-                    </section>
-                  ))}
-                </div>
-              </article>
-            ))}
+                  <div className="divide-y divide-line">
+                    {p.releases.map((r) => (
+                      <section key={r.version} className="p-4 sm:p-5">
+                        <div className="mb-4 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+                          <h3 className="font-mono text-heading font-medium text-fg">{r.version}</h3>
+                          <div className="flex flex-wrap items-start gap-x-3 gap-y-1.5 text-micro text-faint">
+                            {r.total > 0 && (
+                              <span className="py-1">
+                                top {r.breakages.length} of {r.total.toLocaleString()}
+                              </span>
+                            )}
+                            {r.total > 0 && <RankingBadge ranking={r.ranking} />}
+                          </div>
+                        </div>
+
+                        {r.total === 0 ? (
+                          <Note>{statusNote(r.analysis_status)}</Note>
+                        ) : (
+                          <>
+                            {r.n_imported === 0 && <NoneImportedNote total={r.total} />}
+                            <BreakageList items={r.breakages} />
+                          </>
+                        )}
+                      </section>
+                    ))}
+                  </div>
+                </article>
+              );
+            })}
 
             {data.up_to_date.length > 0 && (
               <section>
-                <h2 className="mb-2 text-sm font-semibold text-slate-300">Already on the newest release we hold</h2>
-                <p className="text-sm text-slate-400">
-                  {data.up_to_date.map((u) => `${u.package} ${u.version}`).join(", ")}
-                </p>
+                <h2 className="label mb-3">Already on the newest release we hold</h2>
+                <ul className="flex flex-wrap gap-2">
+                  {data.up_to_date.map((u, i) => (
+                    <li
+                      key={`${u.package}-${i}`}
+                      className="rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-small text-muted"
+                    >
+                      {u.package} {u.version}
+                    </li>
+                  ))}
+                </ul>
               </section>
             )}
 
             {data.not_tracked.length > 0 && (
               <section>
-                <h2 className="mb-2 text-sm font-semibold text-slate-300">Not tracked by BreakRank</h2>
-                <p className="text-sm text-slate-400">{data.not_tracked.join(", ")}</p>
+                <h2 className="label mb-3">Not tracked by BreakRank</h2>
+                <ul className="flex flex-wrap gap-2">
+                  {data.not_tracked.map((name, i) => (
+                    <li
+                      key={`${name}-${i}`}
+                      className="rounded-md border border-dashed border-line-strong px-2.5 py-1 font-mono text-small text-muted"
+                    >
+                      {name}
+                    </li>
+                  ))}
+                </ul>
               </section>
             )}
 
             {data.skipped.length > 0 && (
               <section>
-                <h2 className="mb-2 text-sm font-semibold text-slate-300">Lines we could not use</h2>
-                <ul className="space-y-1 text-sm">
+                <h2 className="label mb-3">Lines we could not use</h2>
+                <ul className="card divide-y divide-line">
                   {data.skipped.map((s) => (
-                    <li key={s.line_number} className="text-slate-400">
-                      <span className="font-mono text-slate-600">line {s.line_number}:</span>{" "}
-                      <code className="break-all text-slate-300">{s.line}</code> — {s.reason}
+                    <li
+                      key={s.line_number}
+                      className="grid gap-x-4 gap-y-1 px-4 py-3 text-small sm:grid-cols-[4rem_minmax(0,1fr)]"
+                    >
+                      <span className="font-mono text-faint">line {s.line_number}</span>
+                      <span className="min-w-0 text-muted">
+                        <code className="font-mono break-all text-fg">{s.line}</code> — {s.reason}
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -240,9 +271,9 @@ export default function Analyse() {
             )}
           </section>
         )}
-
-        <HonestFooter />
       </div>
-    </main>
+
+      <FixerSection />
+    </div>
   );
 }
