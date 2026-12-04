@@ -14,7 +14,7 @@ that upgrade on the project and post the result as ONE comment.
 Three rules this file keeps:
 
   * The fixer's printed report is never read for meaning. The result is
-    the exit code (0 nothing uses a changed name, 1 lines flagged or
+    the exit code (0 no use of a changed name found, 1 lines flagged or
     rewritten, 2 could not run), the proposed edits are the file written
     by `--diff`, and the report is shown as it is in a code block.
   * The old version is installed for `--env` from a wheel only, without
@@ -52,10 +52,15 @@ REASON_CUT = 300                # the "could not run" reason in the table
 
 CLEAN, FLAGGED, FAILED = "clean", "flagged", "failed"
 RESULT_TEXT = {
-    CLEAN: "nothing in your code uses the changed names",
+    CLEAN: "no uses of the changed names found",
     FLAGGED: "some lines in your code use changed names, see below",
     FAILED: "could not run",
 }
+# Exit code 0 without the old version read is not a clean result: the
+# fixer finds fewer uses without the old signatures.
+NOT_FULLY_CHECKED = "not fully checked: no wheel for the old version"
+UNREAD_NOTE = ("Files the fixer could not read are listed in the report and "
+               "are not checked.")
 NO_ENV_NOTE = ("the old version could not be installed from a wheel, so its "
                "signatures were not read and edits may be missing")
 
@@ -329,7 +334,8 @@ def _render(results: list[Result], skipped: list[Change], max_packages: int,
                 else r.reason[:REASON_CUT - 1] + "…"
             result += f": {cell(reason)}"
         elif not r.env_installed:
-            result += f" ({NO_ENV_NOTE})"
+            result = NOT_FULLY_CHECKED if r.status == CLEAN \
+                else f"{result} ({NO_ENV_NOTE})"
         files = ", ".join(cell(f) for f in c.files)
         lines.append(f"| {cell(c.name)} | {cell(c.old)} -> {cell(c.new)} | "
                      f"{files} | {result} |")
@@ -339,8 +345,10 @@ def _render(results: list[Result], skipped: list[Change], max_packages: int,
             names += f" and {len(skipped) - 30} more"
         lines += ["", f"{len(skipped)} more changed pin(s) were skipped, "
                       f"since max-packages is {max_packages}: {names}."]
+    if any(r.status != FAILED for r in results):
+        lines += ["", UNREAD_NOTE]
     for r in results:
-        if r.status != FLAGGED:
+        if r.status == FAILED:      # no report: the reason is in the table
             continue
         c = r.change
         lines += ["", f"### {cell(c.name)} {cell(c.old)} -> {cell(c.new)}", ""]
@@ -375,7 +383,7 @@ def build_comment(results: list[Result], skipped: list[Change] | None = None,
     body = _render(results, skipped, max_packages, None)
     if len(body) <= limit:
         return body
-    lengths = [len(text) for r in results if r.status == FLAGGED
+    lengths = [len(text) for r in results if r.status != FAILED
                for text in (r.stdout, r.diff) if text.strip()]
     fixed = len(body) - sum(lengths)
     body = _render(results, skipped, max_packages,

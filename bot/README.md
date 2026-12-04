@@ -19,17 +19,18 @@ on GitHub itself; see "Not yet tested" at the end.
 3. Runs `breakrank-fix <name> . --from X --to Y --env <that environment>
    --diff <a temporary file>`.
 4. Posts one comment with a table (package, versions, file, result) and, for
-   each package your code is affected by, the fixer's report and the
-   proposed edits in collapsed blocks. Later runs on the same pull request
+   each package the fixer ran on, its report in a collapsed block, with the
+   proposed edits in a second one when there are any. Later runs on the same pull request
    update that comment; a second one is never posted. If a later push
    removes every pin change, the comment is updated to say so.
 
-The result of each package is one of three:
+The result of each package is one of four:
 
 | Result | Meaning |
 |---|---|
-| nothing in your code uses the changed names | the fixer found no line that names something the upgrade changes |
+| no uses of the changed names found | the fixer found no line that names something the upgrade changes; its report is shown, since a file it could not read is listed there and is not checked |
 | some lines in your code use changed names, see below | the report lists them, and the diff holds the edits the fixer can make |
+| not fully checked: no wheel for the old version | the fixer found no use, but ran without the old version's signatures, so it can miss uses; its report is shown |
 | could not run | with the reason: for example the package is not in BreakRank's data, or the new version is newer than the data holds |
 
 ## What it does not do
@@ -64,7 +65,8 @@ The result of each package is one of three:
   and only up to the newest release it holds. Others get "could not run".
 - The old version is installed from a wheel only, never built from source.
   When no wheel exists for the runner's Python, the fixer still runs but
-  without the old signatures, and the comment says edits may be missing.
+  without the old signatures: the comment says edits may be missing, and a
+  run that finds no use is reported as "not fully checked", never as clean.
 - At most `max-packages` changed pins are checked in one run (10 unless you
   change it); the rest are named in the comment.
 - The comment is kept under 60,000 characters. Longer reports and diffs are

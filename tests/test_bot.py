@@ -237,9 +237,12 @@ def test_the_comment_has_the_table_the_blocks_and_the_footer():
     assert "<summary>Proposed edits (not applied, review each one)</summary>" \
         in body
     assert "```diff\n--- a/app.py\n+++ b/app.py\n-old\n+new\n```" in body
-    # nothing shown for the packages with exit code 0 or 2
-    assert "nothing here" not in body
-    assert body.count("<details>") == 2
+    # the report for exit code 0 too, so a file not analysed can be seen;
+    # none for exit code 2, and no diff block without a diff
+    assert "```text\nnothing here\n```" in body
+    assert body.count("<details>") == 3
+    assert body.count("Proposed edits") == 1
+    assert "\n" + bot.UNREAD_NOTE + "\n" in body
     assert "nothing was changed in this branch" in body
     assert "breakrank-fix redis . --from 7.4.1 --to 8.0.0 --env .venv" in body
 
@@ -248,6 +251,31 @@ def test_an_empty_diff_gets_no_proposed_edits_block():
     body = bot.build_comment(
         [bot.Result(REDIS, bot.FLAGGED, stdout="report", diff="")])
     assert body.count("<details>") == 1 and "Proposed edits" not in body
+
+
+def test_the_result_texts():
+    assert bot.RESULT_TEXT[bot.CLEAN] == "no uses of the changed names found"
+    assert bot.NOT_FULLY_CHECKED == \
+        "not fully checked: no wheel for the old version"
+    assert bot.UNREAD_NOTE == ("Files the fixer could not read are listed in "
+                               "the report and are not checked.")
+
+
+def test_exit_code_0_without_the_old_version_is_not_reported_as_no_uses():
+    body = bot.build_comment(
+        [bot.Result(REDIS, bot.CLEAN, stdout="the report",
+                    env_installed=False)])
+    assert "| requirements.txt | " + bot.NOT_FULLY_CHECKED + " |" in body
+    assert bot.RESULT_TEXT[bot.CLEAN] not in body
+    assert "```text\nthe report\n```" in body
+    assert body.count("<details>") == 1
+
+
+def test_only_could_not_run_results_get_no_report_and_no_note():
+    body = bot.build_comment([bot.Result(NOPE, bot.FAILED, reason="why",
+                                         stdout="not shown")])
+    assert "<details>" not in body and "not shown" not in body
+    assert bot.UNREAD_NOTE not in body
 
 
 def test_the_comment_says_when_the_old_version_was_not_installed():
@@ -286,6 +314,13 @@ def test_a_long_comment_is_cut_under_the_limit_longest_blocks_first():
     assert short in body
     assert "breakrank-fix redis . --from" in body       # the footer survives
     assert body.count("<details>") == body.count("</details>") == 3
+
+
+def test_a_long_report_of_exit_code_0_is_cut_too():
+    body = bot.build_comment(
+        [bot.Result(REDIS, bot.CLEAN, stdout="line of the report\n" * 6000)])
+    assert len(body) <= bot.COMMENT_LIMIT
+    assert body.count("cut here by breakrank-bot") == 1
 
 
 def test_a_comment_whose_table_alone_is_too_long_is_still_under_the_limit():
