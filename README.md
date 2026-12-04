@@ -84,6 +84,14 @@ packages) and needs no network. It rewrites two kinds of change, a moved
 parameter and a changed default, and only flags the rest. Read Limitations
 before trusting a rewrite.
 
+### On pull requests (in progress)
+
+A GitHub Action that runs `breakrank-fix` when a pull request changes a
+pinned version in a requirements file, and posts the result as one comment,
+is in progress on the `bot/github-action` branch. It suggests edits and
+never changes the branch. What it does, its limits and the workflow file to
+copy are in [bot/README.md](bot/README.md).
+
 ## Status
 
 | Milestone | Target | Done |
