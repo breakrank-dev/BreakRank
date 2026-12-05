@@ -1,7 +1,7 @@
 // "Fix it on your machine": what the command-line fixer does and how to
 // install it. Shown on both pages; other parts of the site link to #fix.
 
-import { FIXER_INSTALL, FIXER_USAGE } from "../_lib/fixer";
+import { FIXER_ENV_NOTE, FIXER_INSTALL, FIXER_USAGE } from "../_lib/fixer";
 import { CommandBlock } from "./command-block";
 
 export function FixerSection() {
@@ -28,6 +28,7 @@ export function FixerSection() {
           <pre className="rounded-lg border border-dashed border-line px-3.5 py-3 font-mono text-small whitespace-pre-wrap text-muted [overflow-wrap:anywhere]">
             <code>{FIXER_USAGE}</code>
           </pre>
+          <p className="mt-2 text-small text-muted">{FIXER_ENV_NOTE}</p>
         </div>
       </div>
     </section>
