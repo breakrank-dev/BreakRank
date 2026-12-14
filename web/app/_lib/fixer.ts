@@ -1,7 +1,7 @@
 // Everything the site says about the command-line fixer, in one place.
 
 // How to install it. Change this line and every page follows.
-export const FIXER_INSTALL = 'pipx install "git+https://github.com/breakrank-dev/BreakRank.git"';
+export const FIXER_INSTALL = 'pipx install "git+https://github.com/breakrank-dev/BreakRank.git@v0.1.0"';
 
 // The shape of the command, shown where there is no result to fill it in from.
 // --env is needed: without the old version's signatures the fixer finds the
