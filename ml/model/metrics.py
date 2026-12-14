@@ -1,7 +1,7 @@
 """
 How BreakRank is scored. Shared by the baselines and the ranker.
 
-Three numbers, and the column names match Varad's `model_run` table so a
+Three numbers, and the column names match the API side's `model_run` table so a
 training run drops straight into the database:
 
     pr_auc           average precision. The book's primary metric.

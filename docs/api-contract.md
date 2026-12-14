@@ -1,4 +1,4 @@
-# BreakRank API Contract — froze, 3rd sept
+# BreakRank API contract (frozen 3 Sep 2026)
 
 Base URL: https://breakrank.onrender.com
 All timestamps: ISO 8601, UTC, e.g. "2024-01-19T00:00:00Z"
@@ -133,5 +133,5 @@ Input capped at 100 packages.
     The ranker still works inside the blind spot (methods PR-AUC 0.3021
     against a floor of 0.0120), so the model orders changes rather than
     sorting symbol kinds. But the About page must name this limitation
-    rather than let an examiner find it, and no page may claim coverage
+    rather than let a reviewer find it, and no page may claim coverage
     of method-level changes equal to module-level. 

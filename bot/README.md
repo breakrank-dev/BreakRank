@@ -2,12 +2,13 @@
 
 A GitHub Action. When a pull request changes a pinned version in a
 requirements file (`redis==7.4.1` becomes `redis==8.0.0`), it runs
-[`breakrank-fix`](../README.md#using-it) for that upgrade on the pull
+[`breakrank-fix`](../README.md#quick-start) for that upgrade on the pull
 request's code and posts the result as one comment: which packages your code
 is affected by, the fixer's report, and the edits it proposes as a diff.
 
-It is on the `bot/github-action` branch, not yet merged; what was tried on
-GitHub is under "Tested" at the end.
+It is released with the repository's version tags. Pin it to a tag such as
+`v0.1.0`, never to `main` or a branch. What was tried on GitHub is under
+"Tested" at the end.
 
 ## What it does
 
@@ -111,10 +112,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - uses: breakrank-dev/BreakRank/bot@bot/github-action
+      - uses: breakrank-dev/BreakRank/bot@v0.1.0
 ```
 
-Switch to `breakrank-dev/BreakRank/bot@main` once the Action is merged.
+The tag is fixed: it is never moved, so the same workflow always runs the same code.
 
 `fetch-depth: 0` is needed: the bot compares the pull request's head with
 the commit it branched from, and a shallow checkout does not have it.
@@ -132,7 +133,7 @@ All optional.
 For example:
 
 ```yaml
-      - uses: breakrank-dev/BreakRank/bot@bot/github-action
+      - uses: breakrank-dev/BreakRank/bot@v0.1.0
         with:
           requirements-glob: "**/requirements*.txt, requirements/*.txt"
           python-version: "3.11"

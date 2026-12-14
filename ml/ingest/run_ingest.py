@@ -106,7 +106,7 @@ CHANGE_COLS = [
 PACKAGE_COLS = ["package", "download_rank", "github_repo"]
 
 # One row per release we CONSIDERED, which is the file that did not exist
-# until 16 Sep and is the whole point of Varad's analysis_status.
+# until 16 Sep and is the whole point of the API side's analysis_status.
 #
 # A pair with zero breaking changes writes zero rows to changes.csv, so
 # until now "we analysed this release and nothing broke" and "we never
@@ -381,7 +381,7 @@ def _process_package(
         # AGAINST. It is not clean — nothing was compared. Calling it
         # analysed_clean would have the site say "safe to upgrade" about a
         # release we never examined, which is the one failure mode this
-        # feature must not have. Varad added `no_baseline` for exactly
+        # feature must not have. The API side added `no_baseline` for exactly
         # this and was right to.
         rel(segment[0][0], "no_baseline")
 

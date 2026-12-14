@@ -24,18 +24,18 @@ call and no context column. 6 checks.
 Since 23 Nov the record names the reader, carries the suggestion's
 reason and says which pins add a warning (NOTES §38.18). Expected,
 written BEFORE that code ran. The reader is the split's: sheet numbers
-1, 100, 201 and 215 are Vaibhav's, 101, 200, 216 and 230 Varad's, 0
+1, 100, 201 and 215 are Reader A's, 101, 200, 216 and 230 Reader B's, 0
 and 231 nobody's (refused by number). A reason holding the mark
 "[ADDS A WARNING" marks a pin that adds one; the same words without
 the mark do not. A second sheet of six read calls:
-  100 rewritten, no-op, reason with the mark      (Vaibhav)
-  101 rewritten, no-op, reason with the mark      (Varad)
-  102 rewritten, unsafe, reason with the mark     (Varad)
-  103 rewritten, correct, reason without it       (Varad)
-  215 withheld, nothing needed                    (Vaibhav)
-  216 withheld, justified                         (Varad)
-By reader: Vaibhav rewritten 1 read (no-op 1), withheld 1 read (nothing
-needed 1); Varad rewritten 3 read (correct 1, no-op 1, unsafe 1),
+  100 rewritten, no-op, reason with the mark      (Reader A)
+  101 rewritten, no-op, reason with the mark      (Reader B)
+  102 rewritten, unsafe, reason with the mark     (Reader B)
+  103 rewritten, correct, reason without it       (Reader B)
+  215 withheld, nothing needed                    (Reader A)
+  216 withheld, justified                         (Reader B)
+By reader: Reader A rewritten 1 read (no-op 1), withheld 1 read (nothing
+needed 1); Reader B rewritten 3 read (correct 1, no-op 1, unsafe 1),
 withheld 1 read (justified 1). Warnings: 3 of the 4 rewritten calls
 read add one, no-op 2 and unsafe 1. The record's rows carry reader,
 reason and adds_warning ("yes" or empty). A sheet with call 231 is
@@ -180,7 +180,7 @@ def main() -> None:
                 for i in (1, 100, 201, 215, 101, 200, 216, 230)],
                refused_by_number(0), refused_by_number(231),
                ev.reader_of("101")),
-              (["Vaibhav"] * 4 + ["Varad"] * 4, True, True, "Varad"))
+              (["Reader A"] * 4 + ["Reader B"] * 4, True, True, "Reader B"))
         mark = ("3.0 warns when copy is passed "
                 "[ADDS A WARNING: pandas 3.0 warns]")
         check("a pin that adds a warning is told by the mark in its reason "
@@ -205,13 +205,13 @@ def main() -> None:
               "3 of the 4 rewritten calls read add one",
               by,
               {"by_reader": {
-                  "Vaibhav": {
+                  "Reader A": {
                       "rewritten": {"read": 1, "correct": 0, "no-op": 1,
                                     "unsafe": 0, "wrong": 0},
                       "withheld": {"read": 1, "justified": 0,
                                    "not justified": 0,
                                    "nothing needed": 1}},
-                  "Varad": {
+                  "Reader B": {
                       "rewritten": {"read": 3, "correct": 1, "no-op": 1,
                                     "unsafe": 1, "wrong": 0},
                       "withheld": {"read": 1, "justified": 1,
@@ -224,9 +224,9 @@ def main() -> None:
         text2 = out2.getvalue()
         check("the summary names each reader with his counts and gives the "
               "warnings as counts over counts",
-              ("Vaibhav: rewritten 1 read: correct 0, no-op 1, unsafe 0, "
+              ("Reader A: rewritten 1 read: correct 0, no-op 1, unsafe 0, "
                "wrong 0" in text2,
-               "Varad: rewritten 3 read: correct 1, no-op 1, unsafe 1, "
+               "Reader B: rewritten 3 read: correct 1, no-op 1, unsafe 1, "
                "wrong 0" in text2,
                "withheld 1 read: justified 1, not justified 0, nothing "
                "needed 0" in text2,
@@ -251,9 +251,9 @@ def main() -> None:
               ([(r["id"], r["reader"], r["adds_warning"], r["reason"] == mark)
                 for r in back2],
                no_reader is not None and "#231" in no_reader),
-              ([("100", "Vaibhav", "yes", True), ("101", "Varad", "yes", True),
-                ("102", "Varad", "yes", True), ("103", "Varad", "", False),
-                ("215", "Vaibhav", "", False), ("216", "Varad", "", False)],
+              ([("100", "Reader A", "yes", True), ("101", "Reader B", "yes", True),
+                ("102", "Reader B", "yes", True), ("103", "Reader B", "", False),
+                ("215", "Reader A", "", False), ("216", "Reader B", "", False)],
                True))
 
     print("\n" + "=" * 60)

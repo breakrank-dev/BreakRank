@@ -1,5 +1,5 @@
 """
-The frozen agreement with Varad's API side, in ONE importable place.
+The frozen agreement with the API side, in ONE importable place.
 
 His FastAPI service and this pipeline never call each other's code — they
 meet only in the Postgres database, so the exact meaning of every shared
@@ -7,14 +7,14 @@ column IS the interface. This file holds the definitions both sides froze
 on 3 September 2026:
 
     docs/api-contract.md   (feat/database-schema branch) — the full contract
-    pipelinechangesrequired.md                           — the summary Varad sent
+    an internal change request, Sep 2026                 — the summary the API side sent
 
 Nothing in here may drift quietly. If a definition needs to change, that is
-a conversation with Varad and a PR touching docs/api-contract.md — not an
+a conversation with the API side and a PR touching docs/api-contract.md — not an
 edit here first. "Frozen" means it doesn't change without a conversation,
 not that it can't change.
 
-Run this file to check the rules against Varad's own worked examples:
+Run this file to check the rules against the API side's own worked examples:
 
     python ml/contract.py
 """
@@ -27,7 +27,7 @@ def is_private_symbol(symbol_path: str, dunder_all: set[str] | None = None) -> b
 
     Dunder names are excluded. Membership in __all__ overrides to public.
 
-    This is Varad's reference implementation, VERBATIM (contract change 1).
+    This is the API side's reference implementation, VERBATIM (contract change 1).
     The API hides is_private rows unless ?include_private=true, so if our
     definition drifted from his, ~40% of rows would be silently shown or
     hidden wrongly — and no query would ever error to tell anyone.
@@ -87,7 +87,7 @@ def bump_type(version_from: str, version_to: str) -> str:
 
 
 if __name__ == "__main__":
-    # Varad's worked-examples table, as executable checks. If this prints
+    # The API side's worked-examples table, as executable checks. If this prints
     # only the final line, the contract holds on both sides of the join.
     cases = [
         ("pandas.DataFrame.append", None, False),
@@ -116,4 +116,4 @@ if __name__ == "__main__":
         got = bump_type(vf, vt)
         assert got == want, f"{vf} -> {vt}: got {got}, want {want}"
 
-    print("contract self-test: every case matches Varad's table")
+    print("contract self-test: every case matches the API side's table")

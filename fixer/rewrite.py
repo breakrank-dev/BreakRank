@@ -88,7 +88,7 @@ lines the rules change and nothing else; a second run after `--apply`
 finds every call it rewrote passing by name and pinned, and rewrites
 nothing.
 
-One premise the data cannot check (the review of 22 Oct): R1 assumes
+One premise the data cannot check (the 22 Oct code review): R1 assumes
 that no parameter BEFORE the first moved one vanished without a row.
 griffe reports no row for a parameter removed when the new signature
 gains `*args` and `**kwargs` together (it counts as swallowed), and the

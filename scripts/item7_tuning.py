@@ -38,7 +38,7 @@ Otherwise fixed stays. 0.25x is §24.1's margin for worst cases, 0.50x
 stability.py's for medians: two models closer than that are more than
 the sweep can tell apart. Tuned does not have to win, because the thing
 F7 fixes is not a score: fixed's size is set by a constant, 20 trees,
-and a model whose size the data chose is the one to defend in a viva.
+and a model whose size the data chose is the one to defend in a review.
 It has to cost nothing the sweep can see.
 
 Printed beside the rule and not in it: how often each fold's validation

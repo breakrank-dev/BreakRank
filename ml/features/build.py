@@ -131,7 +131,7 @@ BOOLEAN = [
 ]
 CATEGORICAL = ["kind", "bump"]
 
-# F1, narrowed on 10 Oct at Varad's request (NOTES §33.1) to work the way
+# F1, narrowed on 10 Oct at the API side's request (NOTES §33.1) to work the way
 # F39 does. Until then it took any change to these six names, judged by
 # the last part of the symbol alone.
 VERSION_DUNDERS = {"__version__", "__VERSION__", "__version_tuple__"}

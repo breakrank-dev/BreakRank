@@ -11,7 +11,7 @@ Reads  data/labelled.csv: every row labels.py wrote, dev and holdout, with
 Writes nothing
 
 WHY (NOTES §33.1). F1 took out any change to six version names, judged by
-the last part of the symbol (§23). Varad asked on 9 Oct for it to work the
+the last part of the symbol (§23). The API side asked on 9 Oct for it to work the
 way F39 does. A removed __version__ breaks every line that reads
 pkg.__version__, so only a changed value goes. And version, VERSION and
 version_tuple are also a submodule (packaging.version), a method or a
@@ -336,7 +336,7 @@ def main() -> None:
     if p.empty:
         print("    none")
 
-    print("\n5. WHAT THE LOADER STOPS WRITING (Varad's option (b))")
+    print("\n5. WHAT THE LOADER STOPS WRITING (the API side's option (b))")
     print(f"  F1 and F39 rows in this file: {int(new.sum()):,} (the old "
           f"rules' {int(old.sum()):,}, {int(back.sum()):,} fewer)")
     print("  The deletion step counts again in the database, which also "

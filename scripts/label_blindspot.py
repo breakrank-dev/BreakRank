@@ -41,7 +41,7 @@ the positive rate.
   very different claim from the one currently in §1.
 
 Either answer is worth having. The second one would be worth having
-before an examiner has it.
+before a reviewer has it.
 """
 
 import argparse

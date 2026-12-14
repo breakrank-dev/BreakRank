@@ -1,8 +1,12 @@
 # Findings notebook
 
+> Research notebook, kept in date order. It records every experiment,
+> result and decision as it happened. For a summary, read
+> [docs/design.md](design.md).
+
 Everything BreakRank learned by measuring rather than assuming, with the
-numbers that back it. Written for two readers: me in November when the
-report is due, and an examiner asking "how do you know?"
+numbers that back it. Written for two readers: the authors, when the
+write-up is due, and a reviewer asking "how do you know?"
 
 Rule for this file: **no claim without the number that produced it.** If a
 line here says something is true, the run that showed it is named.
@@ -44,9 +48,9 @@ Three labels now, on the same rows (§9). `label_alias` is the shipped one.
 > 2.25× as releases shipped underneath it. `databricks-sdk` alone moved
 > the dataset by 1,901 rows overnight.
 >
-> That is correct behaviour for a live site and impossible for a report
-> with a submission date. So the two are now separate: re-ingests keep
-> the site current and are never quoted; the report cites the frozen tag.
+> That is correct behaviour for a live site and impossible for a write-up
+> with a fixed date. So the two are now separate: re-ingests keep
+> the site current and are never quoted; the write-up cites the frozen tag.
 > §15.4 has the reasoning.
 
 | | strict `label` | `label_scoped` | **`label_alias`** |
@@ -256,8 +260,8 @@ both `pytest` and `_pytest`; we diff both, and griffe follows the aliases
 and reports the same underlying change twice under the same `_pytest.*`
 path.
 
-Found because Varad's `UNIQUE` constraint would have collapsed them —
-his schema caught a bug of ours.
+Found because the API side's `UNIQUE` constraint would have collapsed them —
+that schema caught a bug of ours.
 
 **Fix:** deduplicate on (symbol, kind, sub_target, explanation) at source.
 
@@ -408,7 +412,7 @@ defined: `pandas.io.parsers.readers.read_csv`. Same function, two paths,
 and `==` says no.
 
 Measured on 23,025 rows: **462 rows are recoverable unambiguously**
-(2.65% → 4.66%, the first time the rate has been inside the book's
+(2.65% → 4.66%, the first time the rate has been inside the plan's
 expected 3–10% band). What they recover:
 
 ```
@@ -430,7 +434,7 @@ package owns the leaf name. Both labels are kept in `labelled.csv`.
 The correct fix is the **alias resolver** — griffe already knows
 `pandas.read_csv` points at `pandas.io.parsers.readers.read_csv`, so we
 can record the real export path at ingest and join on it exactly, no
-name guessing. Not built; it needs a re-ingest. Varad's decision 10
+name guessing. Not built; it needs a re-ingest. The API side's decision 10
 anticipates it.
 
 ### 4.3 The zero-positive packages are honest
@@ -462,7 +466,7 @@ The API contract then froze the shared rule (any non-dunder `_component`,
 with `__all__` membership overriding to public). Private-symbol positive
 rate is now **0.26%**, down from 2.63%.
 
-Varad estimated private symbols would be ~40% of rows. Measured with his
+The API side estimated private symbols would be ~40% of rows. Measured with its
 own rule: **15.3%**. griffe mostly only reports symbols reachable from the
 public tree, so truly private things that vanish never generate a row.
 
@@ -722,13 +726,13 @@ honest but not the same as justified.
 - **PyPI's speed varies by 6×.** The same 1,500-package usage scan took
   6.0 minutes once and 39.6 minutes another time, same code, more work
   done in the fast run. The `RLock` failures cluster in the slow runs
-  (§2.7). Varad needs this for scheduling the nightly job.
+  (§2.7). The API side needs this for scheduling the nightly job.
 - **Full ingest: 500 packages, 6 releases each, ~34 minutes** on an M4
   MacBook Air at `--workers 10`. Two packages hit the 600s timeout
   (transformers, libcst); both recovered at 1200s.
 - **`failures.csv` is append-only**, so a retry logs a second row for a
   package that fails twice. The table is an honest history of attempts,
-  not a snapshot of current state. Do not put it in a report without
+  not a snapshot of current state. Do not put it in a write-up without
   deduplicating.
 
 - **Homebrew deleted the interpreter the venv was built on.** Mid-session,
@@ -806,7 +810,7 @@ usage rows, 23,024 predictions, one `model_run`.
 
 `breakage 23,024 sent, 23,030 in table` is not an error. "Sent" is what we
 built from `changes.csv`; "in table" is a `SELECT count` over the whole
-table. The six-row difference was **pre-existing fixture data** — Varad's
+table. The six-row difference was **pre-existing fixture data** — the API side's
 `model_run v0-fake` slice, honestly named, covering a private symbol and a
 shared symbol path with two `sub_target`s so the API could be built before
 the pipeline produced anything. `scripts/db_extras.py` identifies them and
@@ -826,7 +830,7 @@ carry it as a foreign key.
 
 ### 8.2 The pairs really are consecutive
 
-`scripts/verify_pairs.py`, written to answer Varad before loading. Every
+`scripts/verify_pairs.py`, written to answer the API side before loading. Every
 pair moves forward in PEP 440 order; no pair skips a release another pair
 covers. `boto3 1.43.84 -> 1.43.85 -> ... -> 1.43.89` — six consecutive
 patch releases, each diffed.
@@ -956,7 +960,7 @@ generated SDK that re-exports everything. Lowest: `pygments` **0.0% of
 | alias finds, heuristic was too cautious | 139 |
 
 **Just under half of what the shipping label claimed beyond the exact
-join has nothing in any package's source to support it.** That is Varad's
+join has nothing in any package's source to support it.** That is the API side's
 decision-10 concern, answered with a number instead of an opinion. The
 ratio held at 45–46% before and after `transformers` (1,578 rows) was
 added, so it is a property of the heuristic, not of the sample.
@@ -1356,7 +1360,7 @@ test PR-AUC (§5.4). Two things defend it. The justification never
 references which label wins: four pairs cannot support a top-10 metric
 whoever is being scored. And it is checkable against data collected
 before the rule existed — the table above is exactly that check. It is
-still a post-hoc choice and the viva answer is "yes, and here is why it
+still a post-hoc choice and the answer to a reviewer is "yes, and here is why it
 is not outcome-driven", not a denial.
 
 The cost is honest: five or six usable cuts instead of seven. Say **"six
@@ -1416,7 +1420,7 @@ passes eight.
 
 ### 11.5 Did the model improve, or did the data get honest?
 
-Varad asked this on 15 Sep, and it is the right question: PR-AUC moved in
+The API side asked this on 15 Sep, and it is the right question: PR-AUC moved in
 the same step that removed 13,694 rows, which is exactly the shape of a
 number nobody should take at face value.
 
@@ -1474,7 +1478,7 @@ test. There is no p-value here and there should not be one.
 
 ### 11.6 The label cannot see methods, and that is 65% of the data
 
-This started as Varad's question — *why does `inherited_by` have literally
+This started as the API side's question — *why does `inherited_by` have literally
 zero gain, when a change hitting 3,242 classes is intuitively
 high-impact?* — and the answer turned out to be much larger than the
 feature.
@@ -1557,8 +1561,8 @@ is not happening before the demo. A cheap partial version exists —
 record `X.method()` wherever `X` is a name imported from a tracked
 package, with no type inference at all — and is worth scoping.
 
-Until then this is a **named limitation**, stated in the report rather
-than discovered by an examiner: *our labels measure import-time usage.
+Until then this is a **named limitation**, stated in the write-up rather
+than discovered by a reviewer: *our labels measure import-time usage.
 Method-level breaking changes are systematically under-counted, and we
 can put a number on it — 1.12% against 12.34%.*
 
@@ -1582,7 +1586,7 @@ What §11.5 and §11.6 did change is the **claim**, not the result. The
 ranker is as good as it was; the score it was previously given was
 depressed by duplicate negatives, and the half of the dataset it is
 scored on most heavily is the half our label can actually see. Both
-belong in the report as stated limitations. Neither is a reason to
+belong in the write-up as stated limitations. Neither is a reason to
 restate the headline in §1, which is still: *beats popularity at every
 cut date large enough to measure, median 1.99×, never below 1.45×,
 on the frozen dataset.*
@@ -1591,7 +1595,7 @@ on the frozen dataset.*
 
 ## 12. What the analysed window actually contains (Day 10)
 
-Varad's review note was fair: *"wheel-only releases are probably rare"
+The API side's review note was fair: *"wheel-only releases are probably rare"
 does not survive a review; "0.x% of releases, documented" does.*
 
 `scripts/window_gaps.py` takes the version range actually analysed for
@@ -1646,7 +1650,7 @@ strictly more numerous and cannot be counted from outside at all.
 
 ### 12.3 Four of five enum values now have a source
 
-Varad's `analysis_status` needs five values. After this run:
+The API side's `analysis_status` needs five values. After this run:
 
 | value | source |
 |---|---|
@@ -1754,11 +1758,11 @@ removals. A second deliberate change, showing up in a different audit.
 
 Every one of the 3,745 deleted rows is accounted for by a fix we made on
 purpose. Final state: **19,909 rows — 19,120 current plus 789 aged-out**,
-0 superseded, 0 un-importable, Varad's `breakrank-fixture` rows untouched.
+0 superseded, 0 un-importable, the API side's `breakrank-fixture` rows untouched.
 
 ### 13.4 The same confusion, from two directions, in one day
 
-Varad rejected `analysed_clean` for the oldest release in a window and
+The API side rejected `analysed_clean` for the oldest release in a window and
 added `no_baseline` instead, because *"recording it as analysed_clean
 would have the site say 'safe to upgrade' about a release we never
 compared"*.
@@ -1786,7 +1790,7 @@ pair rather than the release.
 - **`trained_at` is no longer set to `now()` on conflict.** Re-scoring an
   *older* model version would have stamped it newest, and the API picks
   the current model with `ORDER BY trained_at DESC LIMIT 1`. This is the
-  exact mirror of the `DEFAULT now()` bug Varad found in his seed, where
+  exact mirror of the `DEFAULT now()` bug the API side found in the seed, where
   the fixture silently became newest on every reseed. Same bug, opposite
   direction, both fixed while there is still only one real model.
 
@@ -1796,7 +1800,7 @@ pair rather than the release.
 
 `data/releases.csv` — one row per release **considered**, not one per change
 found. This is the file that closes the gap §12.2 found from the outside
-and Varad's `analysis_status` enum was designed around.
+and the API side's `analysis_status` enum was designed around.
 
 ```
 analysed        1,601  ┐ 2,405 pairs actually diffed
@@ -1845,7 +1849,7 @@ either. Both get `no_baseline`.
 487 of them across 500 packages: more than one per package, which is the
 failed downloads showing up exactly where they should.
 
-Varad rejected `analysed_clean` for this case before seeing any of the
+The API side rejected `analysed_clean` for this case before seeing any of the
 data, on the grounds that it *"would have the site say 'safe to upgrade'
 about a release we never compared"*. That is the same pair-not-release
 distinction as the `live_rel` bug in §13.2, caught from the schema side
@@ -1917,7 +1921,7 @@ that label could use, because that is the honest picture of each one.
 **Two numbers, two jobs, do not mix them.** Which label ships is decided
 on shared cuts (1.92×). How good the shipped model is comes from
 `label_alias` on its own six cuts (6/6, median 1.99×, min 1.45×) — that
-is what `metrics.json` carries and what the report quotes.
+is what `metrics.json` carries and what the write-up quotes.
 
 ### 15.2 What all three failures had in common
 
@@ -1961,15 +1965,15 @@ alone swung the dataset by 1,901 rows overnight when its six-release
 window rolled forward.
 
 The window is defined relative to *today*, so the dataset is not a fixed
-object. That is correct for a live site and impossible for a report with
-a submission date: an examiner re-running the pipeline in November gets a
+object. That is correct for a live site and impossible for a write-up with
+a fixed date: a reviewer re-running the pipeline in November gets a
 different answer, and every figure in §1 is stale within days of being
 written.
 
 **So the dataset is frozen at 17,014 rows / 416 packages, 16 Sep 2026,
-tagged `dataset-20260916`.** Every number in the report and the public
+tagged `dataset-20260916`.** Every number in the write-up and the public
 write-up cites that tag. Re-ingests continue for the live site and are
-never quoted. Separating "the dataset the report is about" from "the
+never quoted. Separating "the dataset the write-up is about" from "the
 dataset the site serves" is the only way both can be honest.
 
 ## 16. The two features that need more than one release (Day 12)
@@ -1977,7 +1981,7 @@ dataset the site serves" is the only way both can be honest.
 Every feature in the model so far can be read off a single diff. These
 two cannot. `was_deprecated_before` needs the release *before* the break,
 and `prior_breaks_in_module` needs every release before that. The project
-book assigns them to week 5 and calls the first one "probably your single
+plan assigns them to week 5 and calls the first one "probably your single
 strongest feature."
 
 Both are written at **extract time**, in `api_extract.diff_series`, and
@@ -2084,7 +2088,7 @@ it says so now.
 
 ### 16.5 What went to the database, and what did not
 
-Nothing. `BREAKAGE_COLS` is unchanged, there is no migration, and Varad's
+Nothing. `BREAKAGE_COLS` is unchanged, there is no migration, and the API side's
 contract ("do not add, rename or drop columns without telling me first")
 is untouched.
 
@@ -2166,7 +2170,7 @@ is not `False` only because `check()` compares exactly.
 
 None of this would have shown up in training. A feature that is 44% noise
 still correlates with the label, still reports gain, still survives an
-ablation. It would have gone into the report as "deprecation is the
+ablation. It would have gone into the write-up as "deprecation is the
 strongest signal we have", and roughly half of what it was reading would
 have been libraries talking about deprecation rather than doing it.
 
@@ -2197,7 +2201,7 @@ breakage rows — exactly **3 carried a prior deprecation marker**, all in
 attrs (`attr.validators.provides` and `attr._make.attrib`, plus the false
 positive above).
 
-That is worth saying before the model runs, because the project book
+That is worth saying before the model runs, because the project plan
 calls `was_deprecated_before` "probably your single strongest feature"
 and a ~2% positive rate is not what a strongest feature usually looks
 like. Two readings, and the run will separate them:
@@ -2209,7 +2213,7 @@ like. Two readings, and the run will separate them:
     rows cannot move a ranking metric much no matter how right it is.
 
 Either way it should be reported as *what the data supports*, not as
-what the book predicted. The `HISTORY` ablation group exists to answer
+what the plan predicted. The `HISTORY` ablation group exists to answer
 this with a number: "history only" against "popularity only" on the same
 fixed tree count.
 
@@ -2402,7 +2406,7 @@ The model holds: PR-AUC 0.2375 (range 0.216–0.265 across 7 cut dates),
 **1.68× lift over popularity, beating it at 7 of 7 cuts** and beating
 the semver kill-date gate at 7 of 7. That is the robust claim.
 
-### 19.1 `was_deprecated_before` — the book's "single strongest feature" — is a dud
+### 19.1 `was_deprecated_before` — the plan's "single strongest feature" — is a dud
 
 *[Superseded 30 Sep by §26. Counted once per change on today's dev rows,
 under the label that ships, deprecated changes are used downstream MORE
@@ -2419,7 +2423,7 @@ sample is small, not that the effect is zero (F9).]*
 
 That last pair is the finding. A deprecated-then-removed symbol is used
 downstream at the **same rate** as everything else — 5.0% against 4.4%,
-on 199 rows, is no difference at all. The book's intuition was that a
+on 199 rows, is no difference at all. The plan's intuition was that a
 maintainer's warning gives users time to migrate, so the removal breaks
 fewer people. In this data it does not show up. Either people do not
 act on deprecation warnings, or the ones who would have been broken
@@ -2432,8 +2436,8 @@ symbols and it fires correctly on real deprecations (`attr.validators.
 provides`, urllib3's `format_header_param`). The feature works. The
 *signal* is not there.
 
-Reported as a negative result, which is worth more in a viva than a
-confirmation: the feature the book was most confident about was built,
+Reported as a negative result, which is worth more in a review than a
+confirmation: the feature the plan was most confident about was built,
 tested honestly, and found to contribute nothing. That is what testing a
 hypothesis looks like.
 
@@ -2562,7 +2566,7 @@ neither is "the" base rate without saying which).
 
 ### 20.2 Both findings hold, and sharpen
 
-*[Superseded 30 Sep by §26, and the report and deck take §26.4's wording
+*[Superseded 30 Sep by §26, and the write-up and slides take §26.4's wording
 in place of this section's. Neither finding held as written here: the
 deprecation comparison ran the other way once version strings left the
 "rest", and the middle peak shrank to 1.65x at 1–5 once each change was
@@ -2594,14 +2598,14 @@ it; §30.3.]*
 Noise floor at the primary cut rose to **16.8%** (control: dropping
 `bump`, zero-gain, moved PR-AUC +16.8%). "path shape only" reports 116%
 of the full model. Same diagnosis as §19.4 and §15.3: 20 trees is too
-few for group ablation to resolve anything. The review deck, report and
+few for group ablation to resolve anything. The review slides, write-up and
 Q&A deliberately quote only the cross-cut medians and the gain shares,
-and the report's limitations now say so in one line so a panelist who
+and the write-up's limitations now say so in one line so a reviewer who
 runs `ablate.py` is not surprised.
 
 ### 20.4 What changed in the deliverables
 
-Deck rebuilt to the supervisor's required outline (Title, Problem
+Slides rebuilt to the required outline (Title, Problem
 statement, Objectives, Introduction, Literature review, Methodology,
 Block diagram, Work done till date, Weekly plan), 15 slides. Literature
 slide cites Raemaekers et al. (Maven, 2014–17), Xavier et al. (SANER
@@ -2609,11 +2613,11 @@ slide cites Raemaekers et al. (Maven, 2014–17), Xavier et al. (SANER
 against their publisher pages before being written in. Weekly plan no
 longer lists "finish the ingest" (done); week 4 became the label-variant
 experiment `labels.py` has been asking for since Day 3. Every number in
-deck, report and Q&A is now the §20.1–20.2 figure.
+slides, report and Q&A is now the §20.1–20.2 figure.
 
 ## 21. Audit findings and the fix list (Day 15)
 
-Two audit passes over the code and data after the mid-semester review
+Two audit passes over the code and data after the 22 Sep review
 materials were built. Every number below was computed against
 `features.csv` / `labelled.csv` as they stand, and every experiment was
 run then reverted, so the artifacts in the repo are unchanged. The
@@ -2623,10 +2627,10 @@ marked **[better]** were tested and IMPROVE the result when fixed.
 ### 21.1 Label validity — the deepest problems
 
 **F1. 45% of positives are `__version__` incrementing. [better]**
-*[Done 26 Sep, 0f7330f. The [better] did not replicate: measured alone
+*[Done 26 Sep, 99bd6e3. The [better] did not replicate: measured alone
 on the frozen dev set it LOWERS the lift over popularity, median 3.22x →
 2.29x (§23.4).]*
-*[Narrowed 10 Oct at Varad's request: a changed value only, and the bare
+*[Narrowed 10 Oct at the API side's request: a changed value only, and the bare
 names only directly in a module (§33.1).]*
 1,760 of the 1,769 `is_version_string` rows are `ATTRIBUTE_CHANGED_VALUE`
 on `pkg.__version__` / `VERSION`. Downstream code references the
@@ -2670,14 +2674,14 @@ is not comparable across labels — floors differ). Ship whichever wins.
 17.3% of rows are > 2 years old; 4.8% > 5 years. Old rows have a HIGHER
 positive rate (5.9% at 5+ y vs 3.2% at < 1 y) — survivorship, not signal.
 *Fix (cheap):* restrict the ingest window to versions released within
-24 months of the usage scan, and state the snapshot date in the report's
+24 months of the usage scan, and state the snapshot date in the write-up's
 limitations. *Fix (proper):* scan usage at multiple historical dates —
-out of scope this semester.
+out of scope for now.
 
 ### 21.2 Feature leakage and the model
 
 **F5. `package_churn` leaks the future. [better]**
-*[Done 26 Sep, 0f7330f, with F1. Alone on the frozen dev set: median
+*[Done 26 Sep, 99bd6e3, with F1. Alone on the frozen dev set: median
 lift 3.22x → 3.09x, worst cut 2.82x → 3.01x, range narrower (§23.4).]*
 `build.py` computes it as `groupby("package").transform("size")` over
 the WHOLE frame before `temporal_split`. Single constant per package; a
@@ -2733,10 +2737,10 @@ points (+0.6 to +14.3), 215 changes. Under `label`, not detectable.]*
 278 deprecated rows, 10 positives. 95% CI on 3.60% is [1.4%, 5.8%]; the
 comparison 3.69% sits inside it. The data cannot distinguish "no effect"
 from a ±2-point effect either way.
-*Fix:* rewrite §19.1, the report, and the deck note as "no detectable
+*Fix:* rewrite §19.1, the write-up, and the slides note as "no detectable
 effect at n = 278; the test cannot resolve effects smaller than ~2
 points." A larger deprecated sample (a wider version window) is the only
-way to actually answer the book's question.
+way to actually answer the plan's question.
 
 **F10. Finding 2's U-shape is mostly a version-string artifact.**
 *[Done 30 Sep (§26). Per change, the rise is at 1–5 earlier breaks only,
@@ -2756,7 +2760,7 @@ after F1.
 1.27x; the size of the lift is uncertain by a factor of 3 to 5 at each
 cut. The single split: PR-AUC 0.232 (0.186–0.331), 2.08x popularity
 (1.33–4.08).]*
-Every number in the deck and report is a point estimate on one cut or a
+Every number in the slides and report is a point estimate on one cut or a
 median of six.
 *Fix:* bootstrap over version pairs (resample groups, not rows — see
 F12) for PR-AUC and lift; report 95% intervals. ~30 lines in
@@ -2781,7 +2785,7 @@ Every experiment — feature additions, ablations, stability, both
 findings — evaluated on the same test split. The headline is optimistic
 by an unknown amount.
 *Fix:* freeze the last cut (`released_at >= 2026-08-04`) NOW as a
-holdout; never evaluate on it until the final report; report it once.
+holdout; never evaluate on it until the final write-up; report it once.
 
 ### 21.4 Metric reliability and the product
 
@@ -2802,10 +2806,10 @@ across packages and does not match the product's within-upgrade question.
 changes. The most valuable output for a typical upgrade is "no changed
 symbol in this release is imported by anyone in the top-1,500," which
 the pipeline can already assert.
-*Fix (Varad):* the live API should return an explicit `all_clear` state
+*Fix (the API side):* the live API should return an explicit `all_clear` state
 with the count of scanned downstream packages, before any ranking.
-*[Decided 9 Oct by Varad: the pipeline decides, his option (b), once F1
-is narrowed (§33.1). A release none of whose changes is imported is his,
+*[Decided 9 Oct by the API side: the pipeline decides, option (b), once F1
+is narrowed (§33.1). A release none of whose changes is imported is the API's,
 in the API, worded as that count and not as "all clear" (§33.1).]*
 
 ### 21.5 Data quality
@@ -2826,7 +2830,7 @@ beta-only packages; noise otherwise.
 Failed with griffe `CyclicAliasError`, not `BrokenProcessPool`.
 *Fix:* reproduce on the numpy sdist alone; try `griffe` with
 `resolve_aliases=False` / a newer griffe; if unfixable, file it upstream
-and note numpy's absence explicitly in the report.
+and note numpy's absence explicitly in the write-up.
 
 **F19. The 149 `BrokenProcessPool` packages are retryable.**
 Tail-biased (median rank 426), so head coverage is intact, but 149 is
@@ -2848,34 +2852,34 @@ it stays correct.
 *Fix:* `tests/test_metrics.py` with a 6-row hand-computed case for each
 of the three metrics, plus the constant-score case that bit before.
 
-### 21.6b Gaps against the project book (Day 15, after re-reading it)
+### 21.6b Gaps against the project plan (Day 15, after re-reading it)
 
-Compared the built system against the Project Book, ignoring dates.
+Compared the built system against the project plan, ignoring dates.
 Kill-gate conditions (>= 20,000 rows; beat semver on PR-AUC) are both
-met, and the book's harder bar ("if you can't beat popularity you don't
+met, and the plan's harder bar ("if you can't beat popularity you don't
 have a project") is met 6/6. All eight ML-side components exist. The
 project is AHEAD on ranking (Phase 4) and rolling evaluation (Phase 5).
-What the book asked for that was never built:
+What the plan asked for that was never built:
 
 **F22. `symbol_age_in_releases` — the third "clever" history feature.**
-Book §4.6: "old, stable symbols have accumulated more users." Never
+Plan §4.6: "old, stable symbols have accumulated more users." Never
 built. F4 found old rows have a HIGHER positive rate, which is exactly
 this signal. Likely the strongest feature not yet in the model.
 *Fix:* count releases (in the same chain) in which the symbol existed
 before the current pair; past-only, from griffe, no leak.
 
 **F23. Changelog text features — Phase 3 week 5, component 6.**
-Book §4.6: TF-IDF over the changelog line for a change ("BREAKING" is
+Plan §4.6: TF-IDF over the changelog line for a change ("BREAKING" is
 rare and informative), sentence embeddings later. None exist. The
 largest single scheduled item that was skipped.
 *Fix:* fetch CHANGELOG / GitHub release notes per version_to; match a
 line to a symbol by name; TF-IDF (start) → all-MiniLM-L6-v2 (later).
 
-**F24. `days_since_prev_release` — in the book's feature list.** Never
+**F24. `days_since_prev_release` — in the plan's feature list.** Never
 built. Cheap: diff of consecutive `released_at` within package.
 
 **F25. The classifier → ranker comparison was never made.**
-Book §4.7 sequences LGBMClassifier (weeks 3–6) THEN LGBMRanker (7–8)
+Plan §4.7 sequences LGBMClassifier (weeks 3–6) THEN LGBMRanker (7–8)
 and says compare them. `train.py --objective binary` exists; no
 recorded comparison. *Fix:* run it once, record in NOTES; ship whichever
 wins on nDCG@20. *[Found 2 Oct: it could not have been made. The binary
@@ -2895,45 +2899,45 @@ its list starts with x509's RevokedCertificate. After F1's narrowing
 PBKDF2HMAC becomes the failure.]*
 Not produced. One hour with `features.csv` + the model's scores.
 
-**F27. Provenance error, corrected Day 15:** the deck/report/study
-guide called `prior_breaks_in_module` "added on a hunch / the feature
-nobody bet on." The book lists it explicitly as
+**F27. Provenance error, corrected Day 15:** the slides, write-up and study
+notes called `prior_breaks_in_module` "added on a hunch / the feature
+nobody bet on." The plan lists it explicitly as
 `previous_breakages_in_this_module`, beside `was_deprecated_before`.
-Corrected everywhere to: the book named three history features and bet
+Corrected everywhere to: the plan named three history features and bet
 on the wrong one.
 
 **F28. Frontend is a placeholder skeleton (verified live, Day 15).**
 `break-rank.vercel.app` loads over HTTPS with the BreakRank heading, but
 the tab title is the Next.js default "Create Next App", the only metric
 reads "187 changes analysed this week (placeholder)" — 187 being the
-book's own example number — and it hangs on "checking API…". No
-requirements.txt upload, no ranked list, no navigation. Below the book's
+plan's own example number — and it hangs on "checking API…". No
+requirements.txt upload, no ranked list, no navigation. Below the plan's
 week-4 DoD ("plain HTML page showing the data"), well short of week 6
 ("real data from the database") and week 8 ("paste requirements.txt,
-get an ordered list"). Owner: Varad.
+get an ordered list"). Owner: the API side.
 *Fix:* set the title; replace the placeholder with a live count from
 Neon (moves it to week-4 DoD in an hour); then the upload → rank flow.
 
-**F29. API is on Render's free tier — the book's warning §3.6 #2, verbatim.**
+**F29. API is on Render's free tier — the plan's warning §3.6 #2, verbatim.**
 `breakrank.onrender.com` is a real FastAPI service (`/health` → 200,
-`/docs` serves Swagger) but measured cold start was **32.1 s**; the book
+`/docs` serves Swagger) but measured cold start was **32.1 s**; the plan
 says 30–60 s and "do not use Render's free web service for the model."
-Database is on Neon (correct — avoids warning #1). Owner: Varad.
+Database is on Neon (correct — avoids warning #1). Owner: the API side.
 *Fix:* move the API to Hugging Face Spaces (Docker SDK, port 7860) per
-book Part 8, or at minimum add the 6-hourly GitHub Actions keep-alive
+plan Part 8, or at minimum add the 6-hourly GitHub Actions keep-alive
 ping. Until then: warm `/health` two minutes before any demo.
-*[9 Oct (Varad): Hugging Face's Docker Spaces are now paid, so the API
+*[9 Oct (the API side): Hugging Face's Docker Spaces are now paid, so the API
 stays on Render, with a free uptime monitor calling /health every 10
 minutes.]*
 
-**Direction summary after verifying the web half:** ML track at book
+**Direction summary after verifying the web half:** ML track at plan
 Phase 4–5; web track at Phase 1–2 with a working but sleeping API. The
-book's second gate ("if the site is not live and working, stop adding
+plan's second gate ("if the site is not live and working, stop adding
 features") applies to the web half now.
 
-**Previously not assessable from the ML side:** the book's Phase 3 / second gate
+**Previously not assessable from the ML side:** the plan's Phase 3 / second gate
 ("if the site is not live, stop adding features") and week-6 DoD (a
-public HTTPS link showing real data). Owner: Varad. This is the largest
+public HTTPS link showing real data). Owner: the API side. This is the largest
 open direction risk if it is not met.
 
 ### 21.7 What the audits cleared (do not "fix" these)
@@ -2949,16 +2953,16 @@ open direction risk if it is not met.
 
 ### 21.8 Order of work
 
-The eight-week plan in the deck should be replaced by this, in order.
+The eight-week plan in the slides should be replaced by this, in order.
 Each of the first four both fixes a defect AND raises the headline.
 
 1. F13 — freeze the holdout. Ten minutes; must precede everything else.
-   **Done.** Frozen 25 Sep at 2026-08-04 (commit 7543448); the start moved
-   to **2026-07-28** on 26 Sep (2487eb7), by a counts-only rule committed
-   before it was run (c4f4a50). What is sealed, why it moved, and the
+   **Done.** Frozen 25 Sep at 2026-08-04 (commit 7d0829c); the start moved
+   to **2026-07-28** on 26 Sep (7c44fdd), by a counts-only rule committed
+   before it was run (cead4a0). What is sealed, why it moved, and the
    post-freeze starting point: §22.
 2. F1 + F5 — drop version strings, leak-free churn. Re-run §20. [better ×2]
-   **Done 26 Sep, 0f7330f; §23.** At fixed dates the lift over
+   **Done 26 Sep, 99bd6e3; §23.** At fixed dates the lift over
    popularity FELL (median 3.22x → 2.38x), all of it F1's doing; F5 alone
    is close to neutral. The [better ×2] did not replicate.
 3. F2 — graded relevance. Re-run.
@@ -2968,12 +2972,12 @@ Each of the first four both fixes a defect AND raises the headline.
 4. F9 + F10 — rewrite both findings honestly against the new numbers.
    **Measured 30 Sep under rules fixed before the run (§26).**
    Deprecation turned round under `label_alias`; the U-shape comes down
-   to a small rise at 1–5 and the collapse at 21+. The report and deck
+   to a small rise at 1–5 and the collapse at 21+. The write-up and slides
    wording is §26.4.
 5. F11 + F12 — bootstrap by group; report intervals and the 15,139 count.
    **Done 1 Oct (§27).** Beats popularity by more than its interval at
    7/7 cuts; the lift's size is uncertain by a factor of 3 to 5. The
-   report and deck wording is §27.3.
+   report and slides wording is §27.3.
 6. F3 — evaluate the alias label; pick one.
    **Done 30 Sep, moved ahead of items 3–5; §24.** `label_alias`
    ships: worst-case lift 2.30x against `label`'s 1.91x.
@@ -2987,27 +2991,27 @@ Each of the first four both fixes a defect AND raises the headline.
 9. F19 + F18 — retry the 149; chase numpy.
 10. F20 + F21 — pin deps; test the metrics.
 11. F6 + F14 — reporting: two regimes, group counts everywhere.
-12. F15 — hand the `all_clear` state to Varad's API. Then integrate.
+12. F15 — hand the `all_clear` state to the API. Then integrate.
    **Decided 9 Oct: the pipeline decides, after F1 is narrowed (§33).**
 13. F22 + F24 — symbol age, days-since-previous-release. Re-run. (Likely [better].)
-14. F23 — changelog TF-IDF. The book's biggest skipped item.
+14. F23 — changelog TF-IDF. The plan's biggest skipped item.
 15. F25 + F26 — the classifier comparison; one real-release story.
    *[10 Oct: F25 is now which ranker ships, against path length alone,
    which the model did not beat (§34.2). Its rule is §36.1. 11 Oct:
    path length alone ships (§36.2).]*
-16. F28 + F29 (Varad) — real count on the frontend; move the API off Render or add keep-alive. Before any live demo.
+16. F28 + F29 (the API side) — real count on the frontend; move the API off Render or add keep-alive. Before any live demo.
 
 Items 1–5 are about a week and turn the project from "good student
 work" into something that survives a hostile reader.
 
 Added 25 Sep, for the items in §21.9: F35 now; F30, F31 and F33 before
 the next database load (done: loaded 25 Sep, see the end of §21.9); F32
-with item 12; F34 with item 9; F37 with item 10; F36 to Varad alongside
+with item 12; F34 with item 9; F37 with item 10; F36 to the API side alongside
 item 16.
 
 Added 26 Sep: F38 (§22.5) before item 2, so that item 2 is judged on a
 sweep whose cut points are distinct measurements. **Done 26 Sep,
-deba775; §22.6.**
+c037319; §22.6.**
 
 Added 9 Oct: F39 (§31.2), module metadata ranked as breaking changes,
 before the 30 Oct demo: it puts a copyright notice at the top of the
@@ -3015,9 +3019,9 @@ demo story's release. Its rule, fixed before the count: §32.1.
 **Done 9 Oct (§32.3).** Found on the way, the same day: F40 (§32.3), a
 cut date's lift can hinge on one release; with item 11.
 
-Added 10 Oct: F1 narrowed at Varad's request (§33.1), before item 12's
+Added 10 Oct: F1 narrowed at the API side's request (§33.1), before item 12's
 database steps; F41, the path-length baseline (§34), in the same retrain;
-F42, ties in PR-AUC (§35), measured in it, and the report moved to ties
+F42, ties in PR-AUC (§35), measured in it, and the write-up moved to ties
 averaged after it. **Retrained 10 Oct (§33.3).** F41's verdict (§34.2):
 no difference the rule can see from path length alone, on either
 measure, so item 15 (F25) moves up, with a rule of its own before
@@ -3034,7 +3038,7 @@ database the same day, and both were reproduced on a scratch Postgres
 built from migrations 001–006 before anything was changed: same symptoms,
 exactly.
 
-**F30. The loader never loaded release statuses. [fixed 25 Sep, 8a50a2c]**
+**F30. The loader never loaded release statuses. [fixed 25 Sep, b75a347]**
 Neon, 25 Sep: all 2,236 releases read `analysed`, n_changes 0. §14 built
 `releases.csv` for exactly this, and nothing loaded it. A release that
 changed nothing either said "analysed, 0 changes" or was not in the
@@ -3047,7 +3051,7 @@ same counts). Nothing is ever written as `analysed_clean` by guesswork.
 the allowed values are read from the database's own CHECK constraint, so
 a schema without migration 006 does not abort the load.
 
-**F31. A re-load only refreshed `detail`. [fixed 25 Sep, 8a50a2c]**
+**F31. A re-load only refreshed `detail`. [fixed 25 Sep, b75a347]**
 Neon: **18** breakage rows with inherited_by > 0; changes.csv: **647**.
 Every column computed after a row's first load kept its first value,
 inherited_by above all: the fold (§10) came after the 6 Sep load, and
@@ -3083,7 +3087,7 @@ no status from the loader, so they keep what the database has, and for
 a new row that is the column's default: `analysed`, 0 changes. That is
 the one place the site can still say "no changes" about a release nobody
 compared. An `unknown` status value would end it; that is a migration,
-and migrations are Varad's.
+and migrations are the API side's.
 
 **F33. The API's sentences read `detail` keys the loader never wrote.
 [fixed 25 Sep]** The changed-default sentence needs `old_value` and
@@ -3108,19 +3112,19 @@ subclass and never carried over to the usage scan. Fix with item 9
 (F19), which also needs failed packages to stop being marked done (§9.6).
 
 **F35. `main` and `ml/db-writer` have diverged.** main's ML code stops at
-6 Sep (merge base af0c059). Every commit since (the fold, the alias
+6 Sep (merge base 38de42b). Every commit since (the fold, the alias
 label, CV stopping, stability, the history features, releases.csv, the
 holdout freeze, these loader fixes) exists only on ml/db-writer, which
-lacks Varad's API, migrations 005–006, tests and CI. The two branches
+lacks the API, migrations 005–006, tests and CI. The two branches
 touch no file in common, and a trial merge on 25 Sep was clean. Anyone
 reading main, a reviewer included, reads 6 Sep ML code. Fix: a pull
 request from ml/db-writer into main. *[Re-checked 2 Oct: still a clean
-merge; §28.6. Again 9 Oct, at 941ae8c: 52 commits and 47 files, none
+merge; §28.6. Again 9 Oct, at 2493225: 52 commits and 47 files, none
 under api/, web/, db/, tests/ or .github/, and still clean.]*
 
-**F36. API, CI and web gaps (owner Varad).** Checked on main, 25 Sep:
+**F36. API, CI and web gaps (owner the API side).** Checked on main, 25 Sep:
 - only 1 of the 4 contract endpoints exists; `POST /analyze`, which the
-  25 Oct milestone needs, is missing;
+  25 Oct target needs, is missing;
 - errors come back as `{"detail": ...}`; the contract says
   `{"error": {"code", "message"}}`;
 - api/db.py and db/engine.py pass DATABASE_URL through unchanged
@@ -3182,7 +3186,7 @@ not exist.
 | | |
 |---|---|
 | rule | a version pair is holdout if its version_to was released on or after **2026-07-28** (`ml/holdout.py`) |
-| frozen | 25 Sep at 2026-08-04 (7543448); start moved 26 Sep (2487eb7) |
+| frozen | 25 Sep at 2026-08-04 (7d0829c); start moved 26 Sep (7c44fdd) |
 | size | **5,240 rows · 351 upgrades · 119 packages**, released 28 Jul – 19 Sep |
 | fingerprint | **21f308721057** (the 25 Sep set was 3726748b8073) |
 | pair list | data/holdout_manifest.csv, 351 pairs; the 25 Sep list is kept as data/holdout_manifest-20260925.csv |
@@ -3217,7 +3221,7 @@ F1 at the 4 Aug start:
 
 The start could still move: no model had been scored on the holdout and
 no fix had run. Later, any move would be a choice made with results in
-view. So the rule was written first and committed (c4f4a50) before the
+view. So the rule was written first and committed (cead4a0) before the
 script that applies it was run:
 
 > Move the start back only as far as it takes for every label to clear
@@ -3255,10 +3259,10 @@ at 5 Apr with the same 2,902 test rows. It printed "beats popularity at
 7/7, median lift 2.01x" after measuring six splits: 6/6, median 2.04x.
 The same line reached metrics.json.
 
-Fixed in 5d0c1dc. A repeat is detected on the rows themselves, not on
+Fixed in 7ef19af. A repeat is detected on the rows themselves, not on
 the printed date (two cut points can differ in time of day and select
 the same rows), kept in the stability file as a skipped row naming the
-split it repeats, and counted by nothing downstream: not the report, not
+split it repeats, and counted by nothing downstream: not the write-up, not
 train.py's notes, not the label-vs-label table. `scripts/test_stability.py`
 pins it without fitting a model, and was broken five ways to watch it
 fail: no check at all, a check on the printed date, a check on test size
@@ -3317,13 +3321,13 @@ Popularity did unusually well that week at every cut, so lift rose by
 0.36–0.49x the moment the week left, and the best single-split baseline
 flipped from popularity (0.158) to kind_prior (0.131). That week is now
 in the holdout. Its scores were seen once, in a dev run with the pre-fix
-model, before the move; it is recorded here so the report can say so,
+model, before the move; it is recorded here so the write-up can say so,
 and so that nothing is ever tuned toward it.
 
 ### 22.5 Still open from this section
 
 **F38. The sweep's cut points follow rows, so the biggest release days
-swallow them. [done 26 Sep, deba775; §22.6]** Two days hold a fifth of dev (§22.3), and seven cut
+swallow them. [done 26 Sep, c037319; §22.6]** Two days hold a fifth of dev (§22.3), and seven cut
 points measure about three windows. Which points collide also moves
 whenever the row count does: it changed when 569 rows left dev. *Fix
 (proposed):* place cut points at quantiles of upgrades, one date per
@@ -3339,7 +3343,7 @@ into Neon.
 
 ### 22.6 F38 done: the sweep on upgrades, and the starting point for item 2
 
-deba775. The same dev rows, the same model code and the same gates; only
+c037319. The same dev rows, the same model code and the same gates; only
 where the seven cut points fall changed. They are now quantiles of
 upgrades (one date per version pair), and `scripts/test_stability.py`
 case 4 pins the difference: one 600-row release among 200 small ones
@@ -3390,7 +3394,7 @@ waits for item 7, because it changes every model's tree count.
 
 ## 23. Item 2: version strings out (F1), churn from the past only (F5) (26 Sep)
 
-0f7330f, with `scripts/test_features.py`. Both fixes are right on their
+99bd6e3, with `scripts/test_features.py`. Both fixes are right on their
 own terms: F1 removes rows that are not breaking changes, and F5 removes
 a feature that could see the future. Neither was kept or dropped for what
 it did to the score, and the score went down.
@@ -3402,7 +3406,7 @@ it did to the score, and the score went down.
   nothing else**, and are gone: in those releases griffe found no
   breaking change except the version constant. They are clean releases,
   which is exactly F15's all_clear state; after F1 the site can say so
-  for them (Varad).
+  for them (the API side).
 - Dev: 16,628 rows in 977 upgrades. The single split still cuts at 5 Apr:
   train 14,673 rows (1.87% positive), test 1,955 (3.17%). 100 of that
   test half's 162 `label` positives had been version strings.
@@ -3418,7 +3422,7 @@ it did to the score, and the score went down.
 ### 23.2 Before and after, on the same seven windows
 
 §22.6's sweep against the same seven dates after item 2
-(`stability.py --at`, f2c566d):
+(`stability.py --at`, d19a3bf):
 
 | cut | lift before → after | floor | model ÷ floor | popularity ÷ floor | rankable at 10 |
 |---|---|---|---|---|---|
@@ -3467,7 +3471,7 @@ the lift at six dates of seven. Which of the two did it is §23.4.
 
 ### 23.4 Which half of item 2 moved the lift: F1
 
-F1 and F5 went in together. `scripts/item2_effects.py` (4f907c7) builds
+F1 and F5 went in together. `scripts/item2_effects.py` (d3bfb3e) builds
 the pipeline four ways from the same labelled.csv (neither fix, F1 only,
 F5 only, both) and runs each at the seven dates above. It checks itself,
 and on the real data both checks passed: "neither" reproduced §22.6's
@@ -3503,7 +3507,7 @@ take and popularity could not. is_version_string was the model's top
 feature, and once those rows left, popularity's multiple of the floor
 rose at every date (§23.2): they had been diluting it. On this dataset
 they were worth about 0.9x of the 3.22x median. Every lift quoted before item 2 included them, §1's and
-§20's among them, and the deck and report still quote §20. On breaking
+§20's among them, and the slides and report still quote §20. On breaking
 changes alone, `label` beats popularity by a **median 2.38x at these
 dates, 1.24x at the worst**. That is the number to build on, and the one
 item 4 rewrites the findings against.
@@ -3629,7 +3633,7 @@ The holdout can measure it: 263 positives, 19 upgrades rankable at 10 and
 ## 25. Item 3: graded relevance (F2). Binary stays, by a rule fixed before the run (30 Sep)
 
 §25.1–25.4 were written and committed before any graded model was fitted
-on the real data (38ad369, pushed 30 Sep at 20:11, before the run). The
+on the real data (026475f, pushed 30 Sep at 20:11, before the run). The
 only graded fits before then were on the synthetic fixtures the tests
 build. The result is §25.5.
 
@@ -3732,7 +3736,7 @@ Why these numbers:
 
 - **Graded ships.** `SHIPPED_RELEVANCE` becomes `"graded"`, one line.
   Then `stability.py --relevance graded` for the range train.py quotes,
-  and train.py for the graded ranker.txt. The report quotes nDCG@20 with
+  and train.py for the graded ranker.txt. The write-up quotes nDCG@20 with
   graded gains beside the three headline numbers.
 - **Binary stays.** Nothing ships. The option and the new measure stay
   in the code.
@@ -3808,14 +3812,14 @@ What this says:
   of dev. How widely a change is used is a property of downstream code,
   which none of the 17 features describes.
 
-## 26. Item 4: the report's two findings, measured again (F9, F10)
+## 26. Item 4: the write-up's two findings, measured again (F9, F10)
 
 ### 26.1 What is measured, and the wording rules, fixed before the run
 
 Written and committed before `scripts/item4_findings.py` was first run
 on the real data.
 
-The two findings the report and deck carry are §20.2's:
+The two findings the write-up and slides carry are §20.2's:
 
 - **Deprecation.** A symbol deprecated before it was removed is used
   downstream 3.60% of the time, against 3.69% for the rest, over 278
@@ -3863,7 +3867,7 @@ The wording rules:
    used") is claimed only if 21+ is below all other changes with an
    interval that excludes 0.
 
-The report and deck say only what these rules allow, with each rate's
+The write-up and slides say only what these rules allow, with each rate's
 interval and its count of changes beside it.
 
 Tested by `scripts/test_findings.py`, five cases, among them that the
@@ -3874,7 +3878,7 @@ purpose, eight breaks in all, and each turned a check to FAIL.
 ### 26.2 The result
 
 `scripts/item4_findings.py`, run 30 Sep straight after the rules were
-pushed (2ddc8ee). The 16,628 dev rows are 9,946 changes in 977 upgrades.
+pushed (0a3b316). The 16,628 dev rows are 9,946 changes in 977 upgrades.
 
 **Deprecated before it was removed**
 
@@ -3943,9 +3947,9 @@ churn is at 1–5 earlier breaks only, 1.65x the quiet modules, not
 parameter rows made that bucket (F12). The collapse is the robust part:
 of 494 changes in modules with 21 or more earlier breaks, one is used.
 
-### 26.4 The two findings, as the report and deck should now say them
+### 26.4 The two findings, as the write-up and slides should now say them
 
-The report and deck quote §20.2 today. These replace it, in
+The write-up and slides quote §20.2 today. These replace it, in
 `label_alias`'s numbers, per the rules of §26.1.
 
 **Finding 1, deprecation.**
@@ -3993,7 +3997,7 @@ with intervals.
   another draw of upgrades to test on, with the models held fixed. It is
   not how far it moves with another training set, and not the spread
   across cut dates, which stability.py's range already shows. The two
-  are different questions, and the report names which it quotes.
+  are different questions, and the write-up names which it quotes.
 - **Upgrades, not rows** (F12). A symbol's parameter rows share one
   label, and a release's changes tend to be used or ignored together,
   so resampling rows would make every interval narrower than the data
@@ -4011,7 +4015,7 @@ with intervals.
   (§26.2).
 - **The reading rule.** "Beats popularity" at a cut stays what it was,
   the point comparison. "Clearly beats popularity" is said only where
-  the lift's 95% interval has its lower end above 1.0x, and the report
+  the lift's 95% interval has its lower end above 1.0x, and the write-up
   quotes that count beside the other.
 - **Nothing a model is trained on changes.** Checked on the test fixture
   against the pushed code: the same ranker.txt byte for byte, the same
@@ -4028,7 +4032,7 @@ with intervals.
 ### 27.2 The result
 
 `stability.py` and `train.py`, run 1 Oct after the rule was pushed
-(44179c7). Both check out: the sweep's seven lifts are §24.2's exactly,
+(2aa26ca). Both check out: the sweep's seven lifts are §24.2's exactly,
 and `git status` was empty afterwards, so ranker.txt came out byte for
 byte the same.
 
@@ -4074,10 +4078,10 @@ What this says:
 - 1,955 test rows are 191 upgrades, and only 17 of those can be ranked
   at 10. That, more than the row count, is the size of this exam.
 
-### 27.3 For the report and deck
+### 27.3 For the write-up and slides
 
 *[2 Oct: these are the fixed model's numbers. The tuned model ships
-(§30.2), and §30.3 replaces them for the report.]*
+(§30.2), and §30.3 replaces them for the write-up.]*
 
 > On the held-back test window (1,955 rows: 1,511 distinct changes in
 > 191 upgrades), the ranker reaches PR-AUC 0.232 (95% interval
@@ -4100,10 +4104,10 @@ For a slide:
   (0.397–0.706, 11 upgrades).
 
 The strongest baseline on this split, kind_prior (PR-AUC 0.122), has no
-interval of its own yet; the report quotes the lift over popularity,
+interval of its own yet; the write-up quotes the lift over popularity,
 the comparison every cut uses. *[2 Oct: the strongest baseline is now
 the line, a logistic regression on the same features (PR-AUC 0.191),
-and train.py prints its paired interval: 1.22x (0.96–1.55). The report
+and train.py prints its paired interval: 1.22x (0.96–1.55). The write-up
 quotes it beside popularity; §29.3.]*
 
 ## 28. The site's scores: one model's, loaded 1 Oct (1–2 Oct)
@@ -4131,7 +4135,7 @@ after every scored row, by how many packages use them (the API's
 
 ### 28.2 Found the same day: two models' scores under one name
 
-The first check after the load (`scripts/db_model_check.py`, 96f3782)
+The first check after the load (`scripts/db_model_check.py`, 6517d06)
 counted **27,184** scores under `lambdarank-label_alias`. The load had
 written 21,498.
 
@@ -4149,7 +4153,7 @@ with the fix, and first ran after the fix had deleted them.
 
 ### 28.3 The fix: a load replaces the version's scores, whole
 
-f62e8c3, 1 Oct. `ml/db.py` deletes the version's scores and writes the
+a7914b4, 1 Oct. `ml/db.py` deletes the version's scores and writes the
 run's in one transaction, so a reader sees the old set or the new one,
 never a mix and never none. Before writing anything it refuses two
 runs: one whose scores match no breakage row, and one with under half
@@ -4159,19 +4163,19 @@ scores; it needs a name of its own (`train.py --version <name>`).
 `scripts/test_db_loader.py` case 8 checks each of these, and the count
 of replaced scores the load prints.
 
-`scripts/db_model_check.py` (570b80c) now also lists the day each of a
+`scripts/db_model_check.py` (7593756) now also lists the day each of a
 version's scores was written, and counts version-string rows with a
 score. After any load the first should read one day and the second 0.
 
 ### 28.4 Checked
 
-The fixed loader has run twice. The first run, right after f62e8c3 on
+The fixed loader has run twice. The first run, right after a7914b4 on
 1 Oct, deleted all 27,184 and wrote 21,498. That is inferred, not
 printed: by the second run the check already read 21,498 from one day,
 and the only other code that deletes a score, `scripts/db_prune.py`,
 has not been run (the table still holds 27,900 rows, as on 25 Sep).
 
-The second run, just after 570b80c (01:23 on 2 Oct, India time),
+The second run, just after 7593756 (01:23 on 2 Oct, India time),
 printed `prediction 21,498 (replacing 21,498 from earlier loads of this
 version)`. db_model_check.py read the same before and after it. The
 database dates in UTC, so a load in the early hours of 2 Oct in India
@@ -4221,13 +4225,13 @@ which a re-load under the served name never needs.
   releases, F15's all_clear, for which the API still lists the version
   constant as a breaking change. Either the API reports those releases
   as all clear, or the loader stops writing version strings and
-  db_prune removes the ones in the table. Varad's call, with item 12.
-  *[Varad's call, 9 Oct: the loader, once F1 is narrowed, and a deletion
+  db_prune removes the ones in the table. The API side's call, with item 12.
+  *[The API side's call, 9 Oct: the loader, once F1 is narrowed, and a deletion
   step of its own rather than db_prune (§33.1).]*
 - **F35, the pull request** from ml/db-writer into main. Re-checked 2
-  Oct: main (c02ad2a) and the branch (570b80c) still change no file in
+  Oct: main (9b52815) and the branch (7593756) still change no file in
   common, and a trial merge is clean. It brings every commit since
-  af0c059 (6 Sep) and touches nothing under api/, web/, db/, tests/ or
+  38de42b (6 Sep) and touches nothing under api/, web/, db/, tests/ or
   .github/.
 
 ## 29. Item 7, first half: the linear baseline (F8). The rule, fixed before the run (2 Oct)
@@ -4240,7 +4244,7 @@ the comparison below is with the trees as they ship (§24).
 
 ### 29.1 What is compared, how it is judged, and what each outcome means
 
-**The claim under test.** The report says the trees exploit a U-shape a
+**The claim under test.** The write-up says the trees exploit a U-shape a
 linear model cannot (`prior_breaks_in_module`, §19.2, §26). F8: that was
 asserted, never measured. The honest form of the question is whether a
 straight line through the same 17 features does as well as the trees.
@@ -4267,7 +4271,7 @@ scored on what follows:
 |---|---|---|
 | line | the logistic regression above | F8 |
 | classifier | LightGBM, binary objective, same features, tree count by the same CV | trees, pointwise: the like-for-like test |
-| ranker | LightGBM lambdarank, the model that ships | what the report describes |
+| ranker | LightGBM lambdarank, the model that ships | what the write-up describes |
 
 The like-for-like test is **classifier against line**. Both score each
 change on its own, so the only difference between them is trees against
@@ -4282,7 +4286,7 @@ ruled on.
 date r = classifier PR-AUC / line PR-AUC.
 
 1. **The trees win**: r > 1 at 6 or more of the 7 dates, and the median
-   r is 1.25 or more. The claim stays in the report, as a measurement:
+   r is 1.25 or more. The claim stays in the write-up, as a measurement:
    the line's number beside the trees'.
 2. **The line wins**: r < 1 at 6 or more of the 7 dates, and the median
    r is 0.80 or less. The claim is withdrawn, and whether the line
@@ -4290,7 +4294,7 @@ date r = classifier PR-AUC / line PR-AUC.
    own.
 3. **No difference the rule can see**: anything else. The claim is
    withdrawn; the result is in the features, not the model class, and
-   the report says so.
+   the write-up says so.
 
 Why these numbers:
 
@@ -4350,13 +4354,13 @@ never showed, and the rule at every edge. Nine guards were broken on
 purpose and each turned a check to FAIL.
 
 **What each outcome leads to.** Whatever the verdict, the table goes
-into §29.2, the report's F8 sentence follows the rule above, and F7 (the
+into §29.2, the write-up's F8 sentence follows the rule above, and F7 (the
 tuning) comes next with its own rule. If the line wins, item 15 moves up,
 as item 6 did.
 
 ### 29.2 The result: no difference the rule can see, by 0.0001
 
-`scripts/item7_linear.py`, run 2 Oct after the rule was pushed (5205ce2,
+`scripts/item7_linear.py`, run 2 Oct after the rule was pushed (fdd3697,
 11:29). Both self-checks passed: the ranker reproduced §24.2 lift for
 lift, and the line fitted in each sweep agreed at every date. `git
 status` was clean afterwards, so ranker.txt is byte for byte the same.
@@ -4424,11 +4428,11 @@ ranker 20–36, a range that starts at the 20-tree clamp (F7).
 
 **What changes**, by §29.1:
 
-- "Trees exploit a U-shape a linear model can't" leaves the report and
-  the deck (§19.2 marked). The shapes themselves (§26) are still
+- "Trees exploit a U-shape a linear model can't" leaves the write-up and
+  the slides (§19.2 marked). The shapes themselves (§26) are still
   measured facts about the data; what is withdrawn is that the model's
   edge comes from them.
-- The best baseline in the report becomes the line (§29.3).
+- The best baseline in the write-up becomes the line (§29.3).
 - Item 15 does not move up: the line did not win. Its question is
   sharper, though: on the within-upgrade measures the ranker is fitted
   for, it shows no advantage over the line.
@@ -4439,7 +4443,7 @@ ranker 20–36, a range that starts at the 20-tree clamp (F7).
   (best_baseline=kind_prior). metrics.json now says linear; the next
   `--scores` load writes it. Nothing on the site reads that field.
 
-### 29.3 For the report and deck
+### 29.3 For the write-up and slides
 
 *[2 Oct: the withdrawn claim stands, but the ranker's numbers below are
 the fixed model's; §30.3 gives the tuned model's.]*
@@ -4541,7 +4545,7 @@ Why these numbers, and why tuned does not have to win:
   models closer than that are more than the sweep can tell apart.
 - What F7 fixes is not a score. The shipped model's size is set by a
   constant and its setting by hand; a model whose size and setting the
-  data chose is the one to defend in a viva. So tuned only has to cost
+  data chose is the one to defend in a review. So tuned only has to cost
   nothing the sweep can see. That is §24.1's tie-break: within the
   margin, the choice with the better reason wins (there, the label built
   from facts).
@@ -4553,7 +4557,7 @@ flexible (31 leaves, smallest leaf 10), which would say the best setting
 may lie beyond the grid; nDCG@20 and precision@10; and the tuned model
 against the line. F8 (§29.2) judged the shipped trees and is not
 reopened: whatever the tuned model does against the line is recorded,
-and the report's F8 sentence stays as §29.3 has it.
+and the write-up's F8 sentence stays as §29.3 has it.
 
 **Nothing the shipped model does changes.** `--tuning fixed` is the
 default everywhere and fits byte for byte the model it did, checked
@@ -4574,7 +4578,7 @@ gains a case 7.
 - **Tuned ships.** `SHIPPED_TUNING` becomes `"cv"`, one line. Then
   `stability.py --tuning cv` for the range train.py quotes, `train.py
   --tuning cv` for ranker.txt, and a `--scores` load under the new name.
-  A new name needs one API restart to be served (§28.5), so Varad is
+  A new name needs one API restart to be served (§28.5), so the API side is
   told. Then F7's other half: the ablation re-run on the tuned setting,
   where the noise floor of §19.4 and §20.3 should drop (ablate.py gets
   `--tuning` then).
@@ -4585,7 +4589,7 @@ Either way the table and the verdict go into §30.2.
 
 ### 30.2 The result: tuned ships
 
-`scripts/item7_tuning.py`, run 2 Oct after the rule was pushed (0ecbfcb).
+`scripts/item7_tuning.py`, run 2 Oct after the rule was pushed (06e95f4).
 The self-check passed: fixed reproduced §24.2 lift for lift. `git status`
 was clean afterwards. The fixed sweep took 0.8 minutes, the tuned one 4.2.
 
@@ -4632,7 +4636,7 @@ What it says:
   median 1.39x the line's, ahead at 6 of 7 dates (behind at 2026-03-02,
   0.94x). By §30.1 this is recorded and not ruled on. F8's test was the
   pointwise classifier against the line, fixed before its run, and its
-  verdict (§29.2) stands: the report does not claim the trees capture
+  verdict (§29.2) stands: the write-up does not claim the trees capture
   structure a line cannot. §30.3 says how to give the number without
   that claim.
 
@@ -4646,14 +4650,14 @@ What it says:
 - Then three runs: `stability.py` for the tuned range train.py quotes,
   `train.py` for the tuned ranker.txt (`lambdarank-label_alias-tuned`),
   and `ablate.py`, F7's other half. Their numbers go into §30.3, which
-  replaces §27.3's and §29.3's model numbers for the report.
+  replaces §27.3's and §29.3's model numbers for the write-up.
 - Then the database: a `--scores` load under the new name, served after
-  the API's next start (§28.5), and Varad told, with §30.3's page copy.
+  the API's next start (§28.5), and the API side told, with §30.3's page copy.
 - §24.3, §27 and §29 stay as the record of the fixed model.
 
-### 30.3 The tuned model's numbers, and what the report says now
+### 30.3 The tuned model's numbers, and what the write-up says now
 
-Run 5 Oct on the code of 2cb354b: `stability.py`, `train.py` and
+Run 5 Oct on the code of 5c745ca: `stability.py`, `train.py` and
 `ablate.py`, all tuned by default. The sweep reproduced §30.2's tuned
 column lift for lift (5.80, 5.43, 6.04, 5.20, 3.07, 4.39, 2.20x).
 `git status` showed only `artifacts/ranker.txt`, the new model.
@@ -4723,10 +4727,10 @@ is_private, is_top_level, inherited_by, bump).
 
 What this changes:
 
-- **The report quotes the tuned model.** The paragraph and slide below
+- **The write-up quotes the tuned model.** The paragraph and slide below
   replace §27.3's numbers and §29.3's model figures. §27.2, §29.2 and the
   fixed rows above stay as the record.
-- **The report states the reachability result and its circularity** as
+- **The write-up states the reachability result and its circularity** as
   a limitation, beside the label's blindness to methods (§11.6: the
   usage index sees imports, not attribute access). It is one split, and
   102% against 100% is inside the floor: "as well as", not "better
@@ -4736,7 +4740,7 @@ What this changes:
   telling risky upgrades from quiet ones, which package-level features
   do without ranking any change.
 
-**For the report**, replacing §27.3:
+**For the write-up**, replacing §27.3:
 *[Superseded 9 Oct: after F39 the numbers and the wording are §32.3's.]*
 
 > On the held-back test window (1,955 rows: 1,511 distinct changes in
@@ -4765,7 +4769,7 @@ withdrawn):
 > so we make no such claim. The shipped ranker, tuned afterwards, scores
 > 1.48 times the regression on the held-back window (1.14–1.86).
 
-And the ablation, which the report can now quote in part:
+And the ablation, which the write-up can now quote in part:
 
 > With the model's size chosen by cross-validation, removing a feature
 > the model never uses moves PR-AUC by up to 9.7% (16.7% at the old
@@ -4788,7 +4792,7 @@ For a slide:
 - precision@10 0.271 (17 upgrades); nDCG@20 0.575 (11 upgrades).
 - What it rests on: reachability (how short the public import path is).
 
-**For the site** (the page copy Varad has is 16 Sep's):
+**For the site** (the page copy the API side has is 16 Sep's):
 *[Superseded 9 Oct by §32.3's copy, which quotes no median (F40).]*
 
 > Beats a popularity baseline at all 7 evaluation cut dates, by a median
@@ -4813,7 +4817,7 @@ median 5.20x min 2.20x max 6.04x, lift's 95% interval above 1.0x at
 
 ### 30.5 Loaded and served (5 Oct)
 
-ae24497 commits the tuned ranker.txt. `python ml/db.py --scores` the same
+39a726d commits the tuned ranker.txt. `python ml/db.py --scores` the same
 day wrote `lambdarank-label_alias-tuned` (positive_rate 0.078772) and
 21,498 scores, all written 2026-10-05, none on a version-string row
 (db_model_check.py). It is the newest model_run row (trained_at
@@ -4837,7 +4841,7 @@ real data. The stories are §31.2.
 
 ### 31.1 Where the stories come from, and how they are chosen
 
-The project book asks for two (§11.9): "a real release your model
+The project plan asks for two (§11.9): "a real release your model
 ranked correctly, with the GitHub issues that followed", and "a case it
 got wrong, and why you think it did". It adds that the failure story
 matters more. F26 makes the first part of the 30 Oct definition of done.
@@ -4871,11 +4875,11 @@ matters more. F26 makes the first part of the 30 Oct definition of done.
   and each turned a check to FAIL.
 
 A story shows what the numbers mean; it is not more evidence than they
-are. The report quotes the summary line beside it.
+are. The write-up quotes the summary line beside it.
 
 ### 31.2 The stories (9 Oct)
 
-`scripts/stories.py`, run 9 Oct after its rules were pushed (941ae8c),
+`scripts/stories.py`, run 9 Oct after its rules were pushed (2493225),
 on the tuned model the site serves.
 
 **The summary, quoted beside any story.** 9 releases in the test half
@@ -4943,7 +4947,7 @@ story's list starts with one. *[Rule fixed 9 Oct, before the count:
 §32.1. Fifteen names, a changed value only. Done 9 Oct (§32.3): 58 rows,
 two names added after the count.]*
 
-**For the demo and the report**, once F39 is done and the list no
+**For the demo and the write-up**, once F39 is done and the list no
 longer starts with the copyright notice:
 *[F39 is done, and the retrained model reordered the list. The wording
 is now §32.3's.]*
@@ -4955,12 +4959,12 @@ is now §32.3's.]*
 > comparable releases the model never trained on, its top 10 beats that
 > random order at every one.
 
-And the honest coda, for the viva: the label measures use, not
+And the honest coda, for a review: the label measures use, not
 breakage. The changelog's real break, the binary curves, is used by
 almost nobody, and the widely used classes the model ranked high were
 probably reimplemented rather than broken. Telling those apart needs
-what griffe cannot see, which is why the book's February hand-audit of
-200 labels is the table a panel will remember.
+what griffe cannot see, which is why the plan's February hand-audit of
+200 labels is the table a reviewer will remember.
 
 ## 32. F39: package metadata out of the model (9 Oct)
 
@@ -4998,7 +5002,7 @@ and F1 now works this way (§33.1).]*
 before any feature is computed, so release_size and package_churn do not
 count them; from features.csv and holdout.csv alike; with no score, so
 they sort last on the site; and into the all-clear beside the version
-strings (F15, Varad's decision). labelled.csv keeps them, as it keeps
+strings (F15, the API side's decision). labelled.csv keeps them, as it keeps
 version strings.
 
 **A name the count turns up** joins only if it is package metadata by the
@@ -5034,7 +5038,7 @@ a file written) and each turned a check to FAIL.
 
 ### 32.2 The count, and two names added after it (9 Oct)
 
-`scripts/metadata_count.py`, run 9 Oct after §32.1 was pushed (5e061a4),
+`scripts/metadata_count.py`, run 9 Oct after §32.1 was pushed (c7019dd),
 on the files the tuned model was built from.
 
 | | rows F39 takes out | of them used (`label_alias`) |
@@ -5119,8 +5123,8 @@ scores were gone.
 
 ### 32.3 Step 2: the drop, before and after, and F40 (9 Oct)
 
-Run 9 Oct after §32.2 was pushed (5b164e3). ranker.txt committed in
-5eab8e9 and loaded the same evening.
+Run 9 Oct after §32.2 was pushed (0540102). ranker.txt committed in
+83c45ec and loaded the same evening.
 
 **What went.** build.py printed F1's 1,769 rows and 868 upgrades as
 before, then **F39: 58 rows and 29 more upgrades**, all in dev. The two
@@ -5150,7 +5154,7 @@ and by more than its interval 7/7, before and after; beats the line 6/7
 -> 7/7 (median 1.44x). Two dates moved by more than 0.25x, one each way,
 and the median did not: **F39 left the sweep where it was.** *[10 Oct,
 F43 (§33.3): a median is no longer read as a fix's effect. What still
-says F39 left the sweep where it was is the two counts the report rests
+says F39 left the sweep where it was is the two counts the write-up rests
 on, beats popularity and interval above 1.0x, at 7/7 before and
 after.]* At
 2025-12-03 CV chose another setting than on 5 Oct (31/0.05/10 and 83
@@ -5197,7 +5201,7 @@ each date's 95% interval is above 1.0x (it beats the line at 13).
 *Fix:* report the lift as its range across dates with the count of
 dates that clear 1.0x, never as a median alone; name the two releases
 when the range is given (*[10 Oct, §33.3: after the retrain pandas
-3.0.0 moves its date far less, so the report names sglang 0.5.10
+3.0.0 moves its date far less, so the write-up names sglang 0.5.10
 alone]*); and lead with the within-upgrade numbers
 (item 11, F14), where each upgrade counts once and one release cannot
 outweigh the rest by its size. Done in the wording below; item 11
@@ -5237,14 +5241,14 @@ curves are still 9th, 10th and 20th. The failure story is sharper:
 `kdf.concatkdf.ConcatKDFHash`, used by 3 packages, is **last of 30** (it
 was 8th): public_depth 5, not in `__all__`, no shorter export path.
 
-**The load**, 9 Oct, from 5eab8e9: `lambdarank-label_alias-tuned`
+**The load**, 9 Oct, from 83c45ec: `lambdarank-label_alias-tuned`
 re-loaded under its own name, 21,440 scores (replacing 21,498), all
 written 2026-10-09; version-string rows with a score 0, package-metadata
 rows with a score 0. trained_at is unchanged (2026-10-05), so the API
 needed no restart, and /health named the model. model_run's pr_auc now
 reads 0.2520.
 
-**For the report**, replacing §30.3's paragraph:
+**For the write-up**, replacing §30.3's paragraph:
 *[Superseded 10 Oct, with the slide, the site copy and the demo below:
 §35.2. "1.38 times the strongest baseline" is withdrawn; path length
 alone is the strongest (§34.2).]*
@@ -5312,8 +5316,8 @@ break, the binary curves, is used by almost nobody.
 
 ## 33. F1 narrowed, and the all-clear moves into the pipeline (10 Oct)
 
-Varad answered on 9 Oct. The all-clear (F15, item 12) is decided by the
-pipeline, his option (b), once F1 has been changed in two ways. §33.1 was
+The API side answered on 9 Oct. The all-clear (F15, item 12) is decided by the
+pipeline, option (b), once F1 has been changed in two ways. §33.1 was
 written and pushed before `scripts/version_count.py` read the real data.
 The count goes in §33.2, the retrain in §33.3 and the load in §33.4.
 
@@ -5340,7 +5344,7 @@ changes are to WHERE those names count, not WHICH names:
    method, or a class's own attribute. setuptools-scm writes `version` and
    `version_tuple` beside the dunders in a package's `_version.py`, and
    there they are the package's version, so they go; anywhere else they
-   stay. The dunders go wherever they sit. Varad named `version` and
+   stay. The dunders go wherever they sit. The API side named `version` and
    `VERSION`; `version_tuple` is the same case and follows them.
 
 **How "directly in a module" is judged: by griffe's own words.** griffe
@@ -5376,7 +5380,7 @@ labelled.csv):
 - the all-clear before and after: releases with nothing left once F1 and
   F39 have run, the ones that leave it, and the most downloaded
   packages' all-clear releases, for the site's analysed_clean preset
-  (Varad asked for one);
+  (the API side asked for one);
 - what the loader will stop writing;
 - the holdout, counts only: the rows and pairs that come back, its
   fingerprint before and after, how it stands against the frozen list,
@@ -5392,23 +5396,23 @@ for the hand audit and the rule stands. Then:
 1. **One retrain**, measured as F39 was (§32.3): build.py; the seven
    reference dates (`stability.py --at`) set beside 9 Oct's by
    `compare_sweeps.py`; the sweep at its own dates; train.py; stories.py;
-   the load under the same name. The path-length baseline Varad asked
+   the load under the same name. The path-length baseline the API side asked
    about (§30.3) rides the same retrain, by its own rule fixed before it
    runs (§34).
 2. **The holdout.** Rows coming back into it change its pair set and its
    fingerprint. ml/holdout.py allows that, on condition that the fix is
    named wherever the numbers are quoted; §33.2 names it.
-3. **The database**, after Varad applies migration 007 (10 Oct). The
+3. **The database**, after the API side applies migration 007 (10 Oct). The
    loader stops writing F1 and F39 rows, and writes a release with
    nothing else as analysed_clean with n_changes 0. A deletion step of
    its own, not db_prune, removes the rows already there, so db_prune's
    5% guard stands: its dry run prints the count, and it deletes only
    when given that count as `--expect`, in one transaction, after a Neon
    branch has been made as a restore point. db_prune then runs on what
-   is left, after its dry run and Varad's OK. Nothing writes the status
+   is left, after its dry run and the API side's OK. Nothing writes the status
    'unknown' before 007 is on Neon, or its CHECK rejects it.
 4. **The second all-clear**, a release none of whose changes is imported
-   by a scanned package, is Varad's, in the API, and is not called all
+   by a scanned package, is the API side's, in the API, and is not called all
    clear. It reads: "None of these N changes is imported by any of the
    ~1,500 packages we scanned." Zero imports is not zero use: the usage
    index is built from import statements and is close to blind to
@@ -5435,7 +5439,7 @@ scores were gone.
 
 ### 33.2 The count (10 Oct)
 
-`scripts/version_count.py`, run 10 Oct after §33.1 was pushed (868bd34),
+`scripts/version_count.py`, run 10 Oct after §33.1 was pushed (9dd095b),
 on the labelled.csv the 9 Oct model was built from.
 
 | | rows | dev (used) | holdout | upgrades emptied |
@@ -5477,12 +5481,12 @@ added. The gates do not move: `label` 140/14/10, `label_scoped`
 206/23/15, `label_alias` 263/19/13.
 
 **What the loader will stop writing**: 1,815 rows of labelled.csv, where
-the old rules gave Varad's 1,827. Against the 27,900 rows he counted in
+the old rules gave the API side's 1,827. Against the 27,900 rows it counted in
 the database that is still 6.5%, over db_prune's 5%, so the deletion
 step of its own (§33.1, step 3) stands. It counts again in the database
 itself, which also holds rows from earlier loads.
 
-**The analysed_clean preset** sent to Varad (his item h): cryptography
+**The analysed_clean preset** sent to the API side (its item h): cryptography
 50.0.0 -> 50.0.1 (25 Aug 2026), whose only change is `__version__`. It is
 the same package as the first preset, 46.0.7 -> 47.0.0, with nothing to
 fix. Others on the list: boto3 1.43.95 -> 1.43.96, packaging 26.1 ->
@@ -5494,7 +5498,7 @@ path-length baseline beside it (§34).
 
 ### 33.3 The retrain (10 Oct)
 
-Run 10 Oct on the code of 9dacf60, which pushed §34.1 and §35 before
+Run 10 Oct on the code of dab0f26, which pushed §34.1 and §35 before
 anything was scored. `git status` afterwards showed only
 `artifacts/ranker.txt`.
 
@@ -5545,12 +5549,12 @@ changes by a few rows. Today 10 dev rows moved a date by up to 1.31x; on
 rows moved one by 0.41x under the same setting and tree count. The 95%
 intervals resample upgrades with the model held fixed, so none of this
 is in them. What held through every retrain is the two counts the
-report rests on: the model beats popularity, and its interval stays
+write-up rests on: the model beats popularity, and its interval stays
 above 1.0x, at 7/7 (against the line the count went from 6/7 to 7/7).
 *Fix:* a fix's effect on the tuned model is read from counts at every
 date, never from one date's move or from a median (F40's rule, now for
 fixes too), and compare_sweeps.py's "moved by more than 0.25x" line says
-how far the sweep moved, not what the fix did; the report says the
+how far the sweep moved, not what the fix did; the write-up says the
 intervals leave refits out, with today's 5.2x to 6.5x (§35.2); and item
 15 (F25) weighs it, since path length alone has nothing to refit.
 
@@ -5620,20 +5624,20 @@ PBKDF2HMAC's change of kind is probably a reimplementation.
 
 ### 33.4 The load (10 Oct)
 
-From c2fa88f: `lambdarank-label_alias-tuned` re-loaded under its own
+From acd7dbf: `lambdarank-label_alias-tuned` re-loaded under its own
 name, 21,452 scores (replacing 21,440), all written 2026-10-10. The 12
 rows that came back hold scores now, and by the narrowed rules
 version-string rows with a score read 0, package-metadata rows 0.
 trained_at is unchanged (2026-10-05), so the API needed no restart, and
 /health named the model. model_run's pr_auc reads 0.2938, scikit-learn's
-convention, until evaluate()'s default moves (§35.1); the report's
+convention, until evaluate()'s default moves (§35.1); the write-up's
 number is 0.289. The rest is 9 Oct's: 23,267 breakage rows sent, 27,900
 in the table, 232 releases with no status the files can establish, and
 F32's four packages on which releases.csv and changes.csv disagree.
 
 ### 33.5 The database, step 3 of §33.1: 'unknown', the rows the loader stops writing, the deletion step (12 Oct). The rule, fixed before the run
 
-Varad applied migration 007 on 12 Oct: `release.analysis_status` accepts
+The API side applied migration 007 on 12 Oct: `release.analysis_status` accepts
 `unknown` and it is the column's default. Written before any of it ran,
 and pushed first. Nothing here adds, renames or drops a column; tables,
 the key, the upsert and the scores stay as they are.
@@ -5658,7 +5662,7 @@ the key, the upsert and the scores stay as they are.
    status for them, as before, and says so. After the release upsert the
    load counts the rows still reading `analysed` with 0 changes, which
    should be 0, or name releases outside today's files, each of which is
-   then looked at (cryptography 48.0.1, Varad's question of 12 Oct, is
+   then looked at (cryptography 48.0.1, the API side's question of 12 Oct, is
    either one of the 232 or one of these).
 2. **The loader stops writing the rows F1 and F39 take out of the
    model.** build.py's own two functions decide, `version_strings()` and
@@ -5691,7 +5695,7 @@ Every breakage row already in the table that the same two rules mark,
 reading `symbol_path`, `kind` and `detail.griffe_message`, whichever load
 wrote it: the rows of today's files and the rows of earlier loads alike,
 since the rule is about what a row is, not which run wrote it. Not the
-rows of the package `breakrank-fixture`, which are Varad's (§8.1, §13.3);
+rows of the package `breakrank-fixture`, which are the API side's (§8.1, §13.3);
 they are counted and left. With a row go its prediction rows, which are
 earlier models' (path length's and the model's current scores exclude
 these rows: 0 and 0 in db_model_check on 10 and 12 Oct, §33.4, §36.4).
@@ -5702,13 +5706,13 @@ default is a dry run of SELECTs only, which prints the count by rule and
 by name, its share of the table, the releases affected and the ones left
 with nothing, and the predictions by model version. `--expect N` deletes,
 and only when N is the count the script computes at that moment, so the
-number Varad read is the number that goes; any other N stops it before
+number the API side read is the number that goes; any other N stops it before
 the transaction opens. What to expect: at least §33.2's 1,815, since
 those rows are in the table, plus the same kind of row from earlier
 loads, so between 1,815 and about 2,800 of the 27,900, 6.5% to 10%. A
 count outside that bracket means the rule read something the two
 functions would not, and the run stops there. The order on Neon: the dry
-run; its output to Varad; a Neon branch made as the restore point; the
+run; its output to the API side; a Neon branch made as the restore point; the
 delete with `--expect`; then `python ml/db.py` without `--scores`, since
 the scores stand, which writes the 232 as unknown and the counts the
 table now has; then db_prune's dry run. db_prune's 5% guard is untouched,
@@ -5794,10 +5798,10 @@ after it 2 and 0. The Neon runs go in §33.6.
 
 ### 33.6 The runs on Neon (13 and 15 Oct)
 
-Code: 1fbf7ba (§33.5, pushed first), 1b9c854 (the loader, the deletion
+Code: 0920244 (§33.5, pushed first), 5ed6683 (the loader, the deletion
 step, db_prune, db_extras, db_model_check and the two test files), both
-13 Oct after all 20 test files passed on the Mac; b6ae484 (15 Oct,
-`scripts/db_drop_split.py`, read only, for Varad's question below).
+13 Oct after all 20 test files passed on the Mac; c9f6f23 (15 Oct,
+`scripts/db_drop_split.py`, read only, for the API side's question below).
 Everything below was run from the Mac against production, in the order
 §33.5 fixed, and every number it predicted came out as predicted.
 
@@ -5814,12 +5818,12 @@ fallback's. Inside §33.5's bracket of 1,815 to about 2,800. db_prune: 14
 un-importable, 58 superseded, 4,040 aged out, **2,336 in its new
 category**, would delete 72 (0.3%). db_model_check: path-length 21,452
 predictions from one day, 0 and 0 with a score, and in the whole table
-2,270 and 66. Varad read the dry run's numbers (the raw output reached
-him with the results) and made the Neon branch
+2,270 and 66. The API side read the dry run's numbers (the raw output reached
+it with the results) and made the Neon branch
 `pre-version-drop-2026-10-15` from production as the restore point, set
 never to auto-delete, and said go.
 
-**The split (15 Oct, `db_drop_split.py`, before the delete), Varad's
+**The split (15 Oct, `db_drop_split.py`, before the delete), the API side's
 question**: of the 2,336, **1,815 are rows of today's changes.csv**,
 §33.2's count to the row (the file itself: 1,815 by rule, 1,815 distinct
 keys), and **521 came from earlier loads**, every one in a release that
@@ -5873,7 +5877,7 @@ agreed on them then; today's disagrees on boto3 and botocore, and does
 not cover openai, or 3.6.0 would not be among the 232. Found by running
 release_plan on the files and reading the three back.
 
-**cryptography 48.0.1**, Varad's question of 12 Oct, reads
+**cryptography 48.0.1**, the API side's question of 12 Oct, reads
 analysed_clean with 0 changes and 0 rows. releases.csv records it as
 `analysed, 1`, cryptography is not among the four packages the files
 disagree on, so changes.csv has that one row for it, and the load wrote
@@ -5884,7 +5888,7 @@ and was wrong: changes.csv's third column is version_from, and the 20 are
 the 48.0.1 -> 49.0.0 pair, 49.0.0's 19 rows plus its version string.)
 The rest of the package: 46.0.4 no_baseline; 46.0.5, 46.0.6, 46.0.7 and
 50.0.1 analysed_clean; 47.0.0 35 rows, 48.0.0 6, 49.0.0 19, 50.0.0 13.
-Varad adds 50.0.1 as the site's third preset, the one-click "nothing
+The API side adds 50.0.1 as the site's third preset, the one-click "nothing
 broke".
 
 **What the table still gets wrong, all of it outside today's files**
@@ -5900,7 +5904,7 @@ from the table for every release; `unknown` for an `analysed` release
 with no rows that today's files do not name; the two clean releases with
 rows and the no_baseline one decided by hand and named; and db_prune
 taught to recount the releases it deletes from, before its 72 rows go,
-which Varad agreed can wait for that. The Neon branch stays until his
+which the API side agreed can wait for that. The Neon branch stays until its
 site checks are done.
 
 ### 33.7 The repair of what earlier loads left behind. The rule, fixed before the code (15 Oct)
@@ -5982,9 +5986,9 @@ a release left with no row at all is printed by name and not relabelled
 by db_prune: an `analysed` one outside today's files becomes `unknown`
 on the repair step's next run (rule 2), and a named one is the loader's.
 Its 72 rows (14 un-importable, 58 superseded, §33.6) go only after this
-round, with Varad's OK and a dry run, as before.
+round, with the API side's OK and a dry run, as before.
 
-The order on Neon: the repair's dry run; its output to Varad with the
+The order on Neon: the repair's dry run; its output to the API side with the
 rule 3 decisions proposed; the apply with `--expect`; the read-only
 checks (db_model_check, db_extras, the status count by SQL; the loader
 is not run, and its dry run reads only the files, so it has nothing to
@@ -5997,7 +6001,7 @@ that reproduces §33.6's three forms, with guards broken on purpose, as
 every round since §33.
 
 **The code and what it was tested by (15 Oct, after the rule above was
-pushed as 9f8c22a; the correction to rule 1 and the wording of the
+pushed as 0809eb9; the correction to rule 1 and the wording of the
 emptied releases came from the review of this code, before any run).**
 `scripts/db_repair_counts.py`: a dry run of SELECTs only that prints
 each rule's releases by name (the first twelve), the counted releases
@@ -6069,14 +6073,14 @@ two releases whose count is not their rows are the two true holds,
 
 ### 33.8 The repair and the prune on Neon (15 Oct)
 
-Code: 08caefa (§33.7's rule as corrected on review, the repair step,
+Code: 76cd729 (§33.7's rule as corrected on review, the repair step,
 db_prune's recount, the loader reading versions as text), pushed after
 test_db_repair.py (28 checks), test_db_drop.py (51) and
-test_db_loader.py (55) passed on the Mac. Before the apply Varad made a
+test_db_loader.py (55) passed on the Mac. Before the apply the API side made a
 second restore point, the Neon branch `pre-repair-2026-10-15`, from
 production after §33.6's round, so that a bad repair would roll back
 only the repair. Everything below ran from the Mac against production,
-in §33.7's order, and every number Varad and these notes predicted came
+in §33.7's order, and every number the API side and these notes predicted came
 out as predicted.
 
 **The repair's dry run** (read only): 3,851 releases. Rule 1, 151
@@ -6094,7 +6098,7 @@ Rule 3, three holds, listed with their rows: importlib-metadata 9.0.0
 (analysed_clean, one row, `gensetup.CLASSIFIERS`), and pydantic-ai-slim
 2.37.0 (no_baseline, three rows, the `engine_spec` value of three
 durability classes). 316 releases to change, §33.7's 165 and the 156
-less the five. Varad read it, agreed, and agreed to leave the five and
+less the five. The API side read it, agreed, and agreed to leave the five and
 the three for later.
 
 **The apply**, `--expect 316`: 151 recounted and 165 set to `unknown` in
@@ -6104,19 +6108,19 @@ version-string and 0 metadata rows; db_extras 0 sent and missing, 4,112
 not ours (14 / 58 / 4,040). Statuses: analysed 1,401 (n_changes summing
 to 25,501), analysed_clean 1,756, analysis_failed 61, no_baseline 178,
 no_source 24, unknown 394, yanked 37; 3,851. Two reconciliations, the
-second Varad's: 25,501 + 58 (the five) + 5 (the holds' rows) = 25,564;
+second the API side's: 25,501 + 58 (the five) + 5 (the holds' rows) = 25,564;
 and against 9 Oct, analysed 2,915 - 1,120 - 229 - 165 = 1,401,
 analysed_clean 636 + 1,120 = 1,756, unknown 229 + 165 = 394, the other
 300 unchanged.
 
 **db_prune**, its dry run 14 un-importable (all ast-serialize), 58
 superseded (in the five releases above), 4,040 aged out, 0 in §33.5's
-category; would delete 72 (0.3%). With Varad's OK, `--yes`: 63
+category; would delete 72 (0.3%). With the API side's OK, `--yes`: 63
 prediction rows (all lambdarank-label_scoped's, 17,669 -> 17,606) and 72
 breakage rows deleted; n_changes set from the table on the 10 releases
 that lost rows (the five, and five of ast-serialize); five left with no
 row at all, ast-serialize 0.9.0, 0.10.0, 0.11.0, 0.11.1 and 0.11.2,
-`analysed`, named and not relabelled. Its output went to Varad from the
+`analysed`, named and not relabelled. Its output went to the API side from the
 terminal as `prune_done_first_run.txt`: the command was run a second
 time by mistake, found nothing to delete, changed nothing, and wrote
 over /tmp/prune_done.txt.
@@ -6129,7 +6133,7 @@ had an un-importable root, and §9.5 found ast-serialize's to be
 `crates.`, a build directory, so whatever an earlier ingest compared, it
 was not the library.
 
-**Final**, every number Varad listed in advance: 25,492 rows (25,564 -
+**Final**, every number the API side listed in advance: 25,492 rows (25,564 -
 72); path-length 21,452 scores; 0 and 0; db_extras 4,040 not ours, all
 aged out, 0 sent and missing, nothing left to delete; 81,956 prediction
 rows. Statuses: analysed 1,396 (n_changes summing to 25,487),
@@ -6139,18 +6143,18 @@ in the table, except the three holds, whose 5 rows are the difference
 between 25,487 and 25,492. That is the end of step 3 of §33.1.
 
 **Two answers for the record.** The three of the 232 that kept a status
-(Varad's question): boto3 1.43.87, botocore 1.43.87 and openai 3.6.0,
-analysed_clean (§33.6). And the wording of `unknown`: Varad changes the
+(the API side's question): boto3 1.43.87, botocore 1.43.87 and openai 3.6.0,
+analysed_clean (§33.6). And the wording of `unknown`: the API side changes the
 site's text from "we have not compared it with the one before it" to
 "we can't confirm it was compared with the one before it", and these
 notes follow. Rule 2 of §33.7 says "nobody compared", which is stronger
 than the evidence: a load from before releases.csv existed could have
 diffed one of the 165, found nothing and left no trace. What it means,
 and all it means, is that nothing establishes the release was compared.
-The releases given him to check the text with: idna 3.11, one of the 229
-the files cannot establish, and absl-py 2.3.0, one of the 165. His PR
-carries the text and cryptography 50.0.1 as the third preset, and he
-deletes both Neon branches after his site checks.
+The releases given to check the text with: idna 3.11, one of the 229
+the files cannot establish, and absl-py 2.3.0, one of the 165. The API side's PR
+carries the text and cryptography 50.0.1 as the third preset, and the API side
+deletes both Neon branches after the site checks.
 
 **What is left of the database work, one small round with its rule
 first (§33.9): the three holds.** importlib-metadata 9.0.0 and typedload
@@ -6193,7 +6197,7 @@ re-analysed, and its rows stay aged out, as §13.2 found and §8 decided
 (no_baseline is §13.2's version_from-only case by name, so this rule
 cannot bring that bug back). The set is computed once, in ml/db.py
 (`live_releases`), from the plan the loader writes from, so db_prune and
-the loader read the same files the same way. Varad's fixture is in no
+the loader read the same files the same way. The API side's fixture is in no
 file and is untouched, as before.
 
 What follows on Neon: importlib-metadata 9.0.0's `exercises.normalize_perf`
@@ -6233,7 +6237,7 @@ holding version-string rows a release with nothing else would read
 not under it. `yanked` is PyPI's statement about the release itself, not
 about our run, and the site should say it, so it is written as before; a
 yanked release with rows would be §33.7's rule 3 hold, and none has any.
-That is the one judgement in this rule and it is Varad's to overturn.
+That is the one judgement in this rule and it is the API side's to overturn.
 And today's `analysed_clean` over a release with rows is written as
 before: today's run compared the pair and found nothing, the rows are an
 earlier run's, and rule A removes them. Today's verdict wins.
@@ -6279,7 +6283,7 @@ on the two deleted rows.
 The order on Neon: the two read-only lines (what releases.csv says about
 the three, and which pairs of their packages changes.csv holds); the
 three dry runs, db_prune's, the loader's and the repair step's (all read
-only), to Varad, who makes a fresh restore branch; `db_prune.py --yes`
+only), to the API side, who makes a fresh restore branch; `db_prune.py --yes`
 (rule A); `ml/db.py` without `--scores` (rule B; the scores stand); the
 read-only checks: the repair step's dry run, db_model_check, db_extras,
 the status count by SQL. Tested, before any of it, by additions to
@@ -6385,12 +6389,12 @@ run goes in §33.10.
 
 ### 33.10 The holds round on Neon (18 Oct)
 
-Code: 4d382eb (§33.9's rule alone, pushed first) and e1f1fb1 (the code,
+Code: d7e7084 (§33.9's rule alone, pushed first) and c851bbf (the code,
 the tests and the rest of §33.9), after all 21 test files passed on the
-Mac. Varad read the rule before the code ran anywhere, agreed with both
+Mac. The API side read the rule before the code ran anywhere, agreed with both
 rules and with leaving `yanked` out of rule B ("PyPI's statement about
 the release, not about our run, so a yanked release with rows should be
-a hold rather than an overwrite"), and checked the expected numbers his
+a hold rather than an overwrite"), and checked the expected numbers its
 own way: 25,492 - 2 = 25,490 rows; analysed 1,396 + 1 = 1,397 with
 n_changes 25,487 + 3 = 25,490, "so the old 5-row gap was exactly the
 three holds"; 3,851 releases with only no_baseline down one; 4,038 + 2
@@ -6403,7 +6407,7 @@ side of 9.0.0 -> 9.0.1, pydantic-ai-slim 2.37.0 only as the older side
 of 2.37.0 -> 2.38.0 (17 rows), typedload 2.36 not at all. The shape both
 rules were written for.
 
-**The three dry runs**, sent to Varad before anything was applied. The
+**The three dry runs**, sent to the API side before anything was applied. The
 repair step: 3,851 releases, nothing for rules 1 and 2, the three holds
 each with its rule: importlib-metadata 9.0.0 and typedload 2.36 "rule A:
 today's files re-analysed it, so db_prune removes these rows as
@@ -6411,8 +6415,8 @@ superseded", pydantic-ai-slim 2.37.0 "rule B: the next load writes
 `analysed` with these rows as its count". db_prune: 0 un-importable, 2
 superseded, 4,038 aged out, 0 in §33.5's category, would delete 2
 (0.0%). The loader: the 15 Oct dry run plus the rule B line, 263
-not-compared releases in the plan (178 + 61 + 24). Varad: "All three
-match §33.9 on my side"; he made the Neon branch pre-holds-2026-10-18
+not-compared releases in the plan (178 + 61 + 24). The API side: "All three
+match §33.9 on my side"; then made the Neon branch pre-holds-2026-10-18
 from production and gave the go-ahead in the agreed order.
 
 **db_prune --yes** (rule A): 2 prediction rows (lambdarank-label_scoped's,
@@ -6439,18 +6443,18 @@ Statuses: analysed 1,397 (n_changes summing to 25,490, the table's
 count), analysed_clean 1,756, analysis_failed 61, no_baseline 177,
 no_source 24, unknown 399, yanked 37; 3,851; 81,954 prediction rows
 (81,956 - 2); releases whose n_changes is not their rows: 0. Every number
-§33.9 and Varad wrote down in advance.
+§33.9 and the API side wrote down in advance.
 
 **What this leaves.** Every release's n_changes is its rows in the table,
 every status beside rows is `analysed`, and no release holds a verdict a
-later load stamped over. Varad checked the three on the site the same
+later load stamped over. The API side checked the three on the site the same
 afternoon: importlib-metadata 9.0.0 and typedload 2.36 read
 analysed_clean with "We analysed this release and found no breaking
 changes", pydantic-ai-slim 2.37.0 reads `analysed` with its three
-`_durability` rows hidden as private (the look he said in advance to
-expect, not a failed load), /health still names path-length, and his
+`_durability` rows hidden as private (the look said in advance to
+expect, not a failed load), /health still names path-length, and the
 own counts matched: 25,490 rows, analysed 1,397 summing to 25,490, every
-other status unchanged, 0 holds. He then deleted pre-holds-2026-10-18.
+other status unchanged, 0 holds. The API side then deleted pre-holds-2026-10-18.
 That closes the round, and with it the database work of §33.1 step 3,
 begun in §33.5. From here the loader keeps an earlier run's verdict on
 every load, so the no_baseline count stops growing by one per package
@@ -6459,9 +6463,9 @@ each time a window rolls forward.
 ## 34. Path length alone: the baseline the ablation points to (10 Oct). The rule, fixed before the run
 
 **F41. No baseline ranks by path length alone, and the model leans on
-it most.** Varad, 9 Oct: "since the model leans mostly on import-path
+it most.** The API side, 9 Oct: "since the model leans mostly on import-path
 length (§30.3), have you measured a baseline that ranks by path length
-alone? An examiner who reads §30.3 will ask whether we beat that, not
+alone? A reviewer who reads §30.3 will ask whether we beat that, not
 just popularity." It has not been measured. The closest result is the
 ablation's: a LightGBM given only the two reachability features scored
 102% of the full model on 5 Oct and 115% on 9 Oct (§32.3). That is a
@@ -6507,7 +6511,7 @@ name, so a short path also gives the usage label more ways to match
   in the NOTES block, beside the tie-averaged lift over popularity (§35).
   The ledger's columns stay as they were.
 
-**Two questions, two verdicts.** The report makes two kinds of claim, and
+**Two questions, two verdicts.** The write-up makes two kinds of claim, and
 path length could match the model on one and not the other.
 
 1. **Across releases**, PR-AUC over the pooled test half: does the model
@@ -6548,19 +6552,19 @@ and objective from today), the file holds exactly the seven dates of
 §23.5, none skipped, and the path and tie-averaged columns are there: a
 sweep written before this change has none.
 
-**What each outcome leads to.** The report's wording follows the two
+**What each outcome leads to.** The write-up's wording follows the two
 verdicts, whatever they are.
 
-- Across releases, the model wins: the report adds the ratio, its median
+- Across releases, the model wins: the write-up adds the ratio, its median
   and range over the seven dates, beside the lift over popularity.
-- Across releases, path length wins, or no difference: the report says
+- Across releases, path length wins, or no difference: the write-up says
   that ranking by the shortest import path does as well across releases,
   so the lift over popularity is path length's, not the model's; item 15
   (F25), whether a simpler model should ship, moves up and gets its own
   rule.
-- Within an upgrade, the model wins: the report says the model orders an
+- Within an upgrade, the model wins: the write-up says the model orders an
   upgrade's changes better than path length at that many of 7 dates.
-- Within an upgrade, path length wins, or no difference: the report says
+- Within an upgrade, path length wins, or no difference: the write-up says
   that inside one upgrade the shortest path first does as well, and does
   not claim the model's ordering adds to it. What the project adds is then
   the pipeline around the ordering: griffe's diff, the usage-checked
@@ -6583,7 +6587,7 @@ purpose, across metrics.py, baselines.py, stability.py, train.py,
 final_eval.py and the verdict, and each turned the test to FAIL. An
 independent review of the code before the run found F42 (§35) and two
 smaller gaps, both closed: the verdict did not check a sweep's label and
-objective, and the report and the verdict read the ratio at different
+objective, and the write-up and the verdict read the ratio at different
 precision. Then a sweep that `stability.py --at` wrote on the test
 fixture was read by the verdict, end to end: its stamps and columns
 passed, and its table printed each date's ratio to two places, so a date
@@ -6592,7 +6596,7 @@ Nothing was scored on the real data before this was pushed.
 
 ### 34.2 The verdict: no difference the rule can see, on either measure (10 Oct)
 
-`scripts/path_verdict.py`, run 10 Oct after §34.1 was pushed (9dacf60),
+`scripts/path_verdict.py`, run 10 Oct after §34.1 was pushed (dab0f26),
 on the sweep the retrain wrote at the seven dates (§33.3). Its checks
 passed: every row stamped as the shipped model is run, the seven dates,
 none skipped, every column there. PR-AUC with ties averaged on both
@@ -6618,7 +6622,7 @@ sides (§35).
 
 **precision@10, which §34.1 set aside: path length is higher at all 7
 dates** (median 0.2952 against 0.2767). It stays out of the verdict, as
-§25.3's did, and is recorded because it points the same way. The report
+§25.3's did, and is recorded because it points the same way. The write-up
 says it. *[F44 (§36): this and the second verdict were measured on one
 fixed order of path length's ties; item 15's sweep measures both again
 over every order.]*
@@ -6641,7 +6645,7 @@ over every order.]*
 
 **What follows, by §34.1, both verdicts being "no difference".**
 
-1. The report says that ranking by the shortest import path does as
+1. The write-up says that ranking by the shortest import path does as
    well across releases, so the lift over popularity is path length's,
    not the model's.
 2. It says that inside one upgrade the shortest path first does as
@@ -6656,7 +6660,7 @@ over every order.]*
 This is the ablation's finding (§30.3, §32.3) again, now with nothing
 fitted and judged at seven dates fixed in advance: the rule cannot tell
 the model apart from how short a symbol's public name is. It answers
-Varad's question of 9 Oct.
+The API side's question of 9 Oct.
 
 ## 35. F42: a run of tied scores counted as one threshold (10 Oct). What follows was fixed before any number
 
@@ -6704,14 +6708,14 @@ over every order on 200 small cases (`scripts/test_path_baseline.py`).
    split, and final_eval.py puts them in its NOTES block. Everything
    else keeps the old convention for this retrain, compare_sweeps.py's
    before and after included, so F1's narrowing is measured on its own.
-3. Then the report moves to ties averaged, for every number, whatever
+3. Then the write-up moves to ties averaged, for every number, whatever
    the measurement shows: it corrects a measurement and is not a model
    choice, as F1 was not. The old convention's numbers are given once
    beside the new, as the before; §32.3's claims ("beats popularity at
    every date", "2.25x to 5.96x") are restated from the new columns; and
-   the site copy follows (Varad). evaluate()'s default changes with it.
+   the site copy follows (the API side). evaluate()'s default changes with it.
 4. If, with ties averaged, the model no longer beats popularity at some
-   date, or a date's interval reaches 1.0x, the report says so at that
+   date, or a date's interval reaches 1.0x, the write-up says so at that
    date. Nothing about the model is changed because of it.
 
 ### 35.1 Measured (10 Oct)
@@ -6753,23 +6757,23 @@ model's ties are rows that share every feature, as a symbol's parameter
 rows do, far fewer, and it read the model high by under 4% at all
 thirteen dates.
 
-**What follows.** As §35 fixed before the run: the report moves to ties
+**What follows.** As §35 fixed before the run: the write-up moves to ties
 averaged for every number, in the wording of §35.2 (two numbers that
 exist only on the old convention are named as such there); the old
 convention's numbers appear once, as the before, in the table above;
-§32.3's claims are restated in §35.2; the site copy follows (Varad); and
+§32.3's claims are restated in §35.2; the site copy follows (the API side); and
 evaluate()'s default changes. Decided today, on timing only: the
 default changes, with intervals()', in item 15's code, the next to touch
 metrics.py, so that every number after it comes from one convention,
 PR-AUC's own interval and the line's PR-AUC included, and ablate.py
-measures on it when it next runs. Until then the report quotes PR-AUC
+measures on it when it next runs. Until then the write-up quotes PR-AUC
 without an interval. *[Made precise the same night (§36.1): in the code
 that ships item 15's winner. Item 15's own code adds to metrics.py
 precision@10 and nDCG@20 averaged over tie orders (F44) and changes no
 default, so its sweep still writes every number §34.2 was ruled on, the
 same way.]*
 
-### 35.2 What the report says now (10 Oct)
+### 35.2 What the write-up says now (10 Oct)
 
 *[Superseded 12 Oct: path length ships, and the wording is §36.5's.]*
 
@@ -6784,7 +6788,7 @@ they are restated from their average over tie orders once item 15's
 sweep has run.]* The paragraph on the line (§29.3, §30.3) is rewritten
 with item 15's result.
 
-**For the report:**
+**For the write-up:**
 
 > On the held-back test window (1,954 rows: 1,510 distinct changes in
 > 190 upgrades), the ranker reaches PR-AUC 0.289 against a floor of
@@ -6999,7 +7003,7 @@ What stands ships, with that order inside its ties.
 
 **Why these.** A ranker the evaluation cannot tell from a simpler one
 has nothing to defend it but its complexity. The simpler one is the
-honest answer in a viva; it has nothing to refit, so F43 cannot move it;
+honest answer in a review; it has nothing to refit, so F43 cannot move it;
 and a user can be told why a change is near the top. So the burden is on
 the learned rankers, at §34.1's margins, for §29.1's reasons, and each
 is set against P directly: the draft set M against whichever ranker
@@ -7014,13 +7018,13 @@ decide.
 **What each outcome leads to.** Fixed now, whatever the verdict.
 
 - **P ships, no order inside its ties.** The site serves P's scores under
-  a model name of their own (one API restart, §28.5, and Varad told), M's
+  a model name of their own (one API restart, §28.5, and the API side told), M's
   scores staying in the database as the fallback; a change with no depth
   scores as the deepest in its release. The site says changes at one
-  depth are in no particular order (Varad). The report presents P as
+  depth are in no particular order (the API side). The write-up presents P as
   BreakRank's ranker: changes ordered by how short their public import
   path is. M and R are reported as what was tried, with the rules that set
-  them aside (§34.2 and this one). The numbers the report quotes become
+  them aside (§34.2 and this one). The numbers the write-up quotes become
   P's, its lift over popularity with the paired interval the model's has:
   the single split, the thirteen dates (§34.2: 2.5x to 4.8x at the seven),
   and the holdout when it is opened, where final_eval.py scores P with M
@@ -7028,33 +7032,33 @@ decide.
   §31.1's rules, counting a tied list by its average over tie orders, and
   the demo follows it.
 - **P→M ships.** As for P, but the scores are P's with M's order inside
-  each depth, and the report says so: shortest path first, then the model
+  each depth, and the write-up says so: shortest path first, then the model
   among changes equally short. Its PR-AUC across releases is P's, since
   step 3 judged only the order inside an upgrade; its precision@10 and
   nDCG@20 are P→M's. The model stays in the product, below path length,
   and F43 reaches only the order inside a tie.
 - **R or R→M ships.** The site serves R (ranker.txt becomes the
   two-feature model, by a train.py option for its features, and the loader
-  builds R→M's scores if that is the order), and the report says two
+  builds R→M's scores if that is the order), and the write-up says two
   features do the work of 17, with the circularity has_export_path carries:
   label_alias counts a use through the same export paths that set it
   (labels.py), so it is tied to the label more directly than depth is.
-- **M ships.** Nothing on the site changes, and the report says the 17
+- **M ships.** Nothing on the site changes, and the write-up says the 17
   features are kept because they beat path length, and the two features
   too where those beat it, by this rule.
 
 Whatever ships, the code that ships it moves evaluate()'s and
 intervals()' defaults to ties averaged, PR-AUC (F42) and the
-within-upgrade measures (F44) alike, so every number the report quotes
+within-upgrade measures (F44) alike, so every number the write-up quotes
 from then on comes from one convention.
 
 **What F44 does to §34.2.** §34.2 stands as ruled, on the fixed order.
 Step 1 measures M against P again with the averaged one. If M's numbers
 in this sweep are §34.2's exactly, the difference between the two
 rulings is F44's alone, and §34.1's list follows the new one, as the
-report moved to F42's convention whatever it showed. If they moved, the
+write-up moved to F42's convention whatever it showed. If they moved, the
 difference mixes F44 with the refit, and §34.1's list keeps §34.2's
-verdict, the new comparison recorded beside it. Either way the report's
+verdict, the new comparison recorded beside it. Either way the write-up's
 precision@10 sentence (§35.2) is restated from this sweep's averaged
 numbers, and says which sweep.
 
@@ -7102,7 +7106,7 @@ place.
 ### 36.2 The verdict: path length alone ships (11 Oct)
 
 Run 11 Oct, about 23:00 India time, on the Mac and venv of §34.2, after
-§36.1 was pushed (cb73049). Before it: features.csv dated 10 Oct 20:20,
+§36.1 was pushed (3a75f52). Before it: features.csv dated 10 Oct 20:20,
 §33.3's build (11,811,291 bytes, md5
 58c8070d739ee56beef9e5913a402557), and 10 Oct's sweep copied aside as
 `data/stability_label_alias_cv_tuned_at-20261010.csv`. Then
@@ -7119,7 +7123,7 @@ the same test rows and positives at every date and P's three numbers
 exactly. The model, refitted, came out with §34.2's numbers exactly, so
 step 1's M against P differs from §34.2's by F44's averaging alone. It
 ran on LightGBM 4.7.0, scikit-learn 1.9.0, pandas 3.0.5, numpy 2.5.2
-and Python 3.12.14, 10 CPUs, OMP_NUM_THREADS unset, commit cb73049 with
+and Python 3.12.14, 10 CPUs, OMP_NUM_THREADS unset, commit 3a75f52 with
 no changes. Test halves d162e0be0045, 1039daf190a3, 805733c54146,
 c0afbe42b092, 1cb6763a713c, 0ad860d984c7, 38b1134b3eb6.
 
@@ -7224,7 +7228,7 @@ more often than that assumed.
 **F45. Under P's scores the site would order each depth by usage.**
 The API sorts a release's changes by score, then by `user_count`, then
 by symbol path and sub-target (api/routes/packages.py on main,
-c02ad2a). That user_count is usage_index's exact-path count: the count
+9b52815). That user_count is usage_index's exact-path count: the count
 the strict `label` is made from, and one of the counts label_alias
 takes its maximum over (labels.py). Every change at one depth ties
 under P, so inside each depth the changes that scanned packages import
@@ -7236,9 +7240,9 @@ sweep showed are more common than F44 assumed. *Fix*, by §36.1:
 user_count stops ordering scored changes, so inside a depth the site
 lists them by name and says they are in no particular order. Unscored
 rows, and the fallback the site already labels "ranked by usage", keep
-their order by usage. It is Varad's code, and he is told with the
+their order by usage. It is the API side's code, and that side is told with the
 load. Any other choice is a decision of its own, recorded with its
-reason, and the report describes what the site does. The report's
+reason, and the write-up describes what the site does. The write-up's
 numbers are P's, and they measure P's order with its ties averaged, not
 any order inside a tie. Found 11 Oct, reading the API before the load.
 
@@ -7251,7 +7255,7 @@ any order inside a tie. Found 11 Oct, reading the API before the load.
    across the two. A sweep on the new convention does not write §34.2's
    fixed-order numbers, so ship_verdict.py and path_verdict.py run only
    on the two sweeps kept aside.
-2. **P's numbers for the report**, with the intervals the model's have.
+2. **P's numbers for the write-up**, with the intervals the model's have.
    On the single split: P's PR-AUC, precision@10 and nDCG@20, and its
    lift over popularity with the paired interval. At the thirteen dates:
    both sweeps run again, writing P's lift over popularity and its
@@ -7260,12 +7264,12 @@ any order inside a tie. Found 11 Oct, reading the API before the load.
 3. **The site serves P.** Its scores are loaded under a name of their
    own, with a model_run row of its single-split numbers; M's scores
    stay as the fallback, and a change with no depth scores as the
-   deepest in its release. Then one API restart (§28.5), and Varad is
+   deepest in its release. Then one API restart (§28.5), and the API side is
    told the name, the restart, and F45's fix.
 4. **The stories.** stories.py runs again on P's order under §31.1's
    rules, a tied list counted by its average over tie orders, and the
    demo follows it.
-5. **The report and deck.** P is BreakRank's ranker: changes ordered by
+5. **The write-up and slides.** P is BreakRank's ranker: changes ordered by
    how short their public import path is. M and R are what was tried,
    with the rules that set them aside (§34.2 and this one). P's numbers
    replace the model's, §35.2's paragraph on the line is rewritten from
@@ -7292,7 +7296,7 @@ rules were applied to the old convention and are not applied again.
 Each now reads by default the sweep its verdict was made on, kept aside
 (10 Oct's for §34.2, 11 Oct's for §36.2), and every refusal names the
 two. The F42 columns (`pr_auc_ties` and the rest) stay in a sweep row
-and now repeat the plain ones; the report does not show them twice.
+and now repeat the plain ones; the write-up does not show them twice.
 ablate.py and baselines.py move to the convention, say so, and stamp
 the files they write; §30.3's and §32.3's tables stand as measured.
 Item 15's fits run only with `stability.py --contest`, and only in a
@@ -7333,7 +7337,7 @@ is missing only where module_depth is); `--ranker model` loads the
 model's under metrics.json's, as before. db_model_check.py asks after
 the row that ships, and `--ranker model` after the fallback, which it
 says is not meant to be served. The order inside a tie on the site is
-F45's fix, Varad's.
+F45's fix, the API side's.
 
 **The stories** (item 4). stories.py ranks by path length unless told
 `--ranker model`, lists a release as the site will once F45's fix is in
@@ -7348,7 +7352,7 @@ story; a release the ranker made no order in is a random order, and
 the success rule already scores it so. §31.1's rules otherwise stand.
 
 **What the runs should show.** `python ml/model/train.py` prints the
-model's table with every number tie-averaged (its PR-AUC the report's
+model's table with every number tie-averaged (its PR-AUC the write-up's
 0.289, §35.2, not the 0.2938 model_run holds from §33.4, which was
 scikit-learn's convention; a refit can move it a little), then path
 length's block, then two model_run rows; path_metrics.json's `pr_auc`
@@ -7398,7 +7402,7 @@ test_tuning.py hand train.py now carry the stamp.
 ### 36.4 The runs (12 Oct)
 
 Run 12 Oct, 12:30 to 12:50 India time, on the Mac and venv of §36.2,
-after §36.3 was pushed (4119f81). The code of 4119f81 passed all 19 test
+after §36.3 was pushed (54c7cf1). The code of 54c7cf1 passed all 19 test
 files first (test_path_ships.py the new one). Everything §36.3 said a run
 should show, it showed, with one exception, the overwritten record,
 below.
@@ -7407,14 +7411,14 @@ below.
 artifacts/ranker.txt with the md5 it had before (dff4eb9c…), so the
 fallback the site holds and the file in the repo are still one model.
 Its numbers on the new convention: PR-AUC 0.2893 (0.225 to 0.426),
-2.79x popularity (1.73x to 5.41x), the report's 0.289 and 2.8x of §35.2;
+2.79x popularity (1.73x to 5.41x), the write-up's 0.289 and 2.8x of §35.2;
 precision@10 0.281 (0.188 to 0.379) over 17 upgrades and nDCG@20 0.569
 (0.428 to 0.696) over 11, from 0.282 and 0.595 in the fixed order; 1.60x
 the line (1.26x to 2.08x). Its model_run notes say `convention=
 ties-averaged`; the row in the database keeps §33.4's 0.2938, the old
 convention, since the fallback was not reloaded.
 
-**Path length's numbers**, the report's from here on.
+**Path length's numbers**, the write-up's from here on.
 
 - The single split (1,954 test rows, 190 upgrades, floor 0.0793):
   PR-AUC 0.265 (0.186 to 0.375), **2.56x popularity (1.69x to 3.88x)**,
@@ -7435,7 +7439,7 @@ convention, since the fallback was not reloaded.
   1.33x) and its nDCG@20 at 3 of 7: read, not ruled on, as in §34.2.
 - **Across the thirteen dates**, path_metrics.json's notes: beats
   popularity 13/13, lift median 4.05x, 2.53x to 4.82x, its interval
-  above 1.0x at 13/13. The report's sentence is this one.
+  above 1.0x at 13/13. The write-up's sentence is this one.
 
 **The site.** `ml/db.py --scores` scored 21,453 rows (features.csv and
 holdout.csv; 0 with no depth) and wrote 21,452 predictions under
@@ -7447,7 +7451,7 @@ trained_at 2026-10-12 07:18:28 UTC, pr_auc 0.2651, positive_rate
 scores come from one day; version-string and metadata rows with a score,
 0 and 0. The API picks the newest row when it starts (§28.5), and on
 Render's free tier every wake from sleep is a start, so the switch
-happens on its own, before F45's fix is in; Varad is told the same day,
+happens on its own, before F45's fix is in; the API side is told the same day,
 with F45's fix and the choice of pinning the model meanwhile
 (MODEL_VERSION=lambdarank-label_alias-tuned).
 
@@ -7475,7 +7479,7 @@ the run's instructions, the first `ls` showed it had not been made, and
 the runs went ahead. The verdict itself was never in doubt: every number
 is in §36.2's tables and in the saved terminal output. The file was
 remade the same afternoon from the code that wrote it: a clone of the
-repository at cb73049, the same venv, the same features.csv (md5
+repository at 3a75f52, the same venv, the same features.csv (md5
 58c8070d…), `stability.py --at` at the seven dates. Its printed table
 and every line `ship_verdict.py` prints from it, the 105 numbers of the
 five rankers, their medians, the seven test-half fingerprints, the
@@ -7486,7 +7490,7 @@ was the first). The remade file is kept under the 11 Oct name,
 `data/stability_label_alias_cv_tuned_at-20261011.csv`, and this
 paragraph is its provenance. git status was clean after the runs.
 
-**Varad's reply, the same evening.** F45 is in, on main and live, and
+**The API side's reply, the same evening.** F45 is in, on main and live, and
 /health names `path-length`. BREAKAGES_SQL and /analyze's per-release
 order are now `p.score DESC NULLS LAST`, then `CASE WHEN p.score IS NULL
 THEN COALESCE(u.user_count, 0) END DESC`, then symbol_path and
@@ -7495,7 +7499,7 @@ usage fallback keep their order by usage; the two endpoints return the
 same order, and the test that compares them passes. /analyze's packages,
 once sorted by their highest user_count, another order nobody measured,
 are in name order. pytest.ini with `testpaths = tests` is in, so a plain
-pytest runs his tests and not scripts/test_*.py. On the site the badge
+pytest runs the API tests and not scripts/test_*.py. On the site the badge
 reads "shortest import path first", with "Changes at one depth are in no
 particular order." under it, in place of "ranked by model" (a rule is
 not a model); unscored releases read "ranked by usage (no score)"; the
@@ -7506,12 +7510,12 @@ cryptography 47.0.0, now starts with `cryptography.utils.DeprecatedIn46`,
 the shortest path, not `RevokedCertificate`, so its line on the site is
 rewritten (§36.5).
 
-**What follows.** Item 5 of §36.2's list: the report and deck present
+**What follows.** Item 5 of §36.2's list: the write-up and slides present
 path length as the ranker, with the numbers above; §35.2's paragraphs
 are rewritten (§36.5). The 'unknown' status, the deletion step and
 db_prune follow, now that migration 007 is on Neon.
 
-### 36.5 What the report says now (12 Oct)
+### 36.5 What the write-up says now (12 Oct)
 
 Replacing §35.2's paragraph, slide, site copy and demo, and §29.3's and
 §30.3's paragraphs on the line. Every number averages over the order of
@@ -7520,7 +7524,7 @@ stands as measured, on the old convention and named as such, until
 ablate.py runs again; §30.3's reachability result pointed at what
 ships, one of its two features, alone.
 
-**For the report:**
+**For the write-up:**
 
 > BreakRank lists a release's changes by how short their public import
 > path is, shortest first: the number of dots in the shortest name a
@@ -7607,7 +7611,7 @@ For a slide:
 - What the project adds: the API diff, the usage-checked label, the
   all-clear, the fixer.
 
-**For the site** (in place since 12 Oct, Varad, §36.4: the badge
+**For the site** (in place since 12 Oct, the API side, §36.4: the badge
 reads "shortest import path first", with "Changes at one depth are in
 no particular order." under it, and the footer carries this):
 
@@ -7664,7 +7668,7 @@ path. §31.2's coda
 stands: the label measures use, not breakage.
 
 **What changed against §35.2.** The ranker is the rule; the model's
-paragraph is what was tried. The lift the report leads with is the
+paragraph is what was tried. The lift the write-up leads with is the
 rule's (2.6x on the single split, 2.5x to 4.8x at the dates) where it
 was the model's (2.8x, 2.1x to 6.6x). The model's precision@10 and
 nDCG@20 are restated from their average over tie orders (0.281 and
@@ -7676,15 +7680,15 @@ The demo moves from redis 7.3.0 → 7.3.1 to redis 7.4.1 → 8.0.0; the
 failure story is unchanged in kind and now explained by the rule
 itself.
 
-## 37. The guide's three asks at the mid-semester review (22 Sep), and where each stands (12 Oct)
+## 37. The reviewer's three asks at the 22 Sep review, and where each stands (12 Oct)
 
-Recorded on 12 Oct, from Vaibhav's account. The review deck and report
-of 22 Sep are §20.4's. The guide was impressed and asked for three
+Recorded on 12 Oct, from the pipeline side's account. The review slides and write-up
+of 22 Sep are §20.4's. The reviewer asked for three
 changes. None was written down here at the time, and the plan to 20 Nov
 grew around them without naming them, so this section does.
 
 **Ask 1. The tool should change the code, not only rank the changes.**
-Her words, as remembered: rank first, then change the codebase, in real
+The words, as remembered: rank first, then change the codebase, in real
 time, or change the whole codebase and hand it over. *Where it stands:*
 this is the fixer, the second half of the plan to 20 Nov (the plan doc's
 table of change kinds and what the fixer does with each). The design
@@ -7695,7 +7699,7 @@ default, a moved import) and flags the rest with the exact lines, and
 the output is a diff or a pull request the user applies, with the
 project's own tests run on it. That is the form every serious tool of
 this kind takes (ruff's NumPy 2 rule, bump-pydantic, MLCatchUp), and it
-is what the panel should be shown: a tool that edits a codebase without
+is what reviewers should be shown: a tool that edits a codebase without
 a review step is one nobody would run on their own code. The fixer's
 design goes into NOTES this week (§38), before any code; the count of
 how many of today's changes each kind of fix covers sizes it. Nothing of
@@ -7706,7 +7710,7 @@ reports, so it is not rewritten, §38.1; and the tests run only when the
 user asks, §38.4.)
 
 **Ask 2. Why LambdaRank? What else was tried, and where are the other
-models' metrics?** *Where it stands:* answered more fully than she
+models' metrics?** *Where it stands:* answered more fully than was
 asked, and not in LambdaRank's favour. Every comparison was made under a
 rule fixed before the run, at seven cut dates, with PR-AUC, precision@10
 and nDCG@20 and their intervals; each has its section and its script:
@@ -7716,20 +7720,20 @@ and nDCG@20 and their intervals; each has its section and its script:
 | three labels for "used downstream" | `label_alias` ships: worst-case lift 2.30x against 1.91x | §24 |
 | LambdaRank taught binary vs graded relevance | binary stays; graded won nothing clearly | §25 |
 | six baselines: every change alike, semver, popularity, kind prior, a logistic regression on the same 17 features, path length | popularity and the regression are the ones that matter; the regression carries 90% of the ranker's lift | §5.2, §29.2, §30.3 |
-| LambdaRank vs a LightGBM classifier (the book's own sequence) | classifier median lift 4.14x, worst 2.03x; ranker 4.08x, worst 2.30x; neither clearly ahead | §29.2 |
+| LambdaRank vs a LightGBM classifier (the plan's own sequence) | classifier median lift 4.14x, worst 2.03x; ranker 4.08x, worst 2.30x; neither clearly ahead | §29.2 |
 | boosted trees vs the logistic regression | the classifier ahead at 6 of 7 dates by 1.2499x, a hair under the 1.25x fixed; no claim that trees capture structure a line cannot | §29.2 |
 | trees sized by the data (CV tuning) vs fixed | tuned ships: median lift 5.20x against 4.08x | §30 |
 | the 17-feature model vs path length alone, a rule with nothing fitted | no difference the rule can see on either measure | §34 |
 | what ships: path length, a two-feature LambdaRank, the 17-feature model, and the model's order inside the rule's ties | **path length alone ships**; the model is the fallback | §36 |
 
 So the honest answer to "why LambdaRank" is now: it was the right tool
-for the question as the book posed it (order one upgrade's changes, not
+for the question as the plan posed it (order one upgrade's changes, not
 classify them one at a time), it was measured against a classifier, a
 regression and a rule under tests fixed in advance, and the rule won.
 What the learned model contributed was the finding: its gain table and
 ablation pointed at path length, and the comparison then confirmed that
-one feature was the model. The report presents it that way (§36.5), and
-the table above is the "proof" she asked for, in one place. A panel will
+one feature was the model. The write-up presents it that way (§36.5), and
+the table above is the "proof" that was asked for, in one place. A reviewer will
 ask the follow-up, "then why machine learning at all?", and the answer
 is in three parts: the label (whether real downstream code imports a
 change, measured over 39,154 used symbols, is what makes any ranking
@@ -7754,22 +7758,22 @@ larger and is not the bundle's source, for the reason given there.) Internet is 
 version the bundle does not have (the source distributions have to be
 downloaded to diff them), and the tool says so and stops rather than
 guessing. The web site stays as the online face. This also protects the
-demo: the book's own warning is that the backend sleeps and the hall's
+demo: the plan's own warning is that the backend sleeps and the venue's
 Wi-Fi fails, and a command-line run on a laptop does neither.
 
 **What this changes in the plan.** The fixer design (§38) is written
 this week with the offline bundle as a requirement, not a nicety; the
-"models compared" table above goes into the report and deck as its own
-page, since it is a direct answer to the guide; and the guide is told
+"models compared" table above goes into the write-up and slides as its own
+page, since it is a direct answer to the reviewer; and the reviewer is told
 the result before the next review, as a finding, with the table. The
-question for her that is still open is the plan doc's: whether 20 Nov
+question for the reviewer that is still open is the plan doc's: whether 20 Nov
 is the final evaluation, which decides whether the holdout is opened on
 16 Nov.
 
 ## 38. The fixer. The design, fixed before the code (18 Oct)
 
-The guide's first ask (§37) is that the tool changes the code, not only
-ranks the changes; her third is that it runs where the code is, offline.
+The reviewer's first ask (§37) is that the tool changes the code, not only
+ranks the changes; the third is that it runs where the code is, offline.
 This section is the whole design, written before any of it exists, sized
 by today's data, read once by an independent reviewer whose findings are
 folded in (the first draft overclaimed in six places and had two
@@ -7833,8 +7837,8 @@ rewritable kinds: the two R1 kinds are among the least used (1.5% and
 3.0%) and the flag-only kinds the most (a removed base class 19.4%, a changed return
 type 13.3%, a changed object kind 11.7%). The fixer automates the kinds
 downstream code touches least, because those are the kinds whose fix
-is mechanical; mechanical is not the same as important, and the report
-says so before a panel does. Fourth, the moved parameters are
+is mechanical; mechanical is not the same as important, and the write-up
+says so before a reviewer does. Fourth, the moved parameters are
 concentrated: 594 functions in 167 releases, and sglang's six releases
 hold 4,467 of the 6,906 (0.5.10 alone 2,011), databricks-sdk 0.134.0
 794 and pandas 3.0.0 146; a generated signature that reorders fifty
@@ -8009,7 +8013,7 @@ codes: 0 nothing in the project touched, 1 lines flagged or rewritten
 
 ### 38.5 The report, and the site's order
 
-Rank first, then fix, as the guide put it. The report has two parts. The
+Rank first, then fix, as the reviewer put it. The report has two parts. The
 first is every change the locate step found in the project, ordered as
 the site orders them, by path length, the ranker that ships (§36), with
 the usage count beside each, then by name inside a tie, as the site
@@ -8027,7 +8031,7 @@ private name breaks all the same. griffe is credited in the footer, as
 everywhere.
 
 The GitHub Action is not built before 20 Nov (§38.10). Its design, so
-the panel can ask: a composite action on `pull_request` (never
+a reviewer can ask: a composite action on `pull_request` (never
 `pull_request_target`: it must not check out a fork's code with write
 rights), reading `==` pins of the project's direct dependencies from the
 PR's diff of requirements and lock files, running the CLI once per
@@ -8035,7 +8039,7 @@ changed pin, and posting the report's first part and the diff as one
 comment, cut to GitHub's limit; it never fails the check on flags, and a
 fork's PR gets no comment since its token cannot write. Applying the
 diff to the branch is a separate opt-in. The CLI alone meets the
-guide's third ask; the action wraps it.
+reviewer's third ask; the action wraps it.
 
 ### 38.6 Measured by
 
@@ -8071,8 +8075,8 @@ the same reason every rule here is fixed before its number.
 
 ### 38.7 The offline bundle
 
-The guide's third ask, and the demo's insurance against a sleeping
-backend and the hall's Wi-Fi. The bundle is one SQLite file inside the
+The reviewer's third ask, and the demo's insurance against a sleeping
+backend and the venue's Wi-Fi. The bundle is one SQLite file inside the
 tool (the standard library reads it; no dependency), built by
 `scripts/build_bundle.py` from today's CSV files through the loader's
 own functions (`not_a_change`, `release_plan`), so it holds exactly the
@@ -8129,7 +8133,7 @@ A new top-level package `fixer/` (`bundle.py` reads the SQLite file;
 `locate.py`; `rewrite.py`, the two rules; `report.py`; `cli.py`, run as
 `python -m fixer <package> --from <version> --to <version> [project]`,
 with a console script `breakrank-fix` once the repository has a
-`pyproject.toml`, which is Varad's and mine to agree on),
+`pyproject.toml`, which both sides agree on),
 `scripts/build_bundle.py`, and `scripts/test_fixer_*.py` against a small
 fixture project checked into `tests/fixtures/`, with the same discipline
 as every round since §33: expected results written first, guards broken
@@ -8137,7 +8141,7 @@ on purpose, both pandas versions where pandas is involved. New
 dependency: libcst, for parsing and the rewrites. griffe is already the
 extractor and reads the old signatures too. The review's finding on
 feasibility is taken: the first draft's weeks held more than one person
-part-time can build beside the 30 Oct checkpoint, so the order is by
+part-time can build beside the 30 Oct target, so the order is by
 value and the cuts are named. Week 2 (19 to 25 Oct): the bundle and
 direct-import locate, with method calls on unknown receivers reported
 as unverified and relative imports only if time remains. Week 3 (26 Oct
@@ -8146,11 +8150,11 @@ to 1 Nov): R1 against the fixture project and against redis 7.4.1 ->
 methods. Week 4 (2 to 8 Nov): R2, the report, the evaluation's venvs.
 Week 5, 9 to 12 Nov: the evaluation of §38.6; 13 Nov the freeze, so a
 bug the evaluation finds on 12 Nov is fixed and one found later is
-recorded in the report, not fixed; 19 Nov the rehearsal. Cut in this
+recorded in the write-up, not fixed; 19 Nov the rehearsal. Cut in this
 order if the weeks run short: the GitHub Action (already out), relative
 imports and instance tracking in locate, R2, the evaluation's sample
 from ten packages to five. R1 is 7,363 of the 7,984-row ceiling and
-stays. The ranking work and this overlap until the 30 Oct checkpoint,
+stays. The ranking work and this overlap until the 30 Oct target,
 as the plan has it.
 
 ### 38.11 The ingest change this points at, not before 20 Nov
@@ -8189,16 +8193,16 @@ could not be built from the database for want of `export_paths`. The
 evaluation could not recover the scanned sdists or give R1 a signature;
 both are fixed in §38.6. The weeks held too much; the action is out and
 the cuts are ordered. "All of it is located" and "by definition
-installed" overclaimed and are gone. Left open for Varad: the new
+installed" overclaimed and are gone. Left open for the API side: the new
 directory and the `pyproject.toml` at the repository's root; whether
 the site should mark R1 and R2 kinds as "fixable by the tool", one rule
 on the kind and the message; and the Action, when it comes, with its
 permissions (`pull-requests: write` for the comment, `contents: write`
 only for the opt-in apply).
 
-**Varad's answers (19 Oct), which fix the open points.** He read §38.1 and
+**The API side's answers (19 Oct), which fix the open points.** The API side read §38.1 and
 §38.4 first, checked the sizing table (every share and the 7,984
-ceiling) and found §38.7 answered the question he had, since the bundle
+ceiling) and found §38.7 answered the question it had, since the bundle
 goes through the loader's own functions and so counts what the site
 counts. (1) `fixer/` and a root `pyproject.toml`: yes, with four
 conditions, each now part of §38.10. It packages only `fixer`, with the
@@ -8212,7 +8216,7 @@ under `scripts/fixtures/`, beside `scripts/test_fixer_*.py`, not
 `test_*.py` or `conftest.py` inside the fixture project would run in CI
 against packages CI does not have. And since `--env` exists, the install
 instructions say pipx plus `--env` pointing at the project's venv, so the
-pinned griffe and libcst never land in the user's environment. He checks
+pinned griffe and libcst never land in the user's environment. The API side checks
 Render and CI once it lands. (2) "Fixable by the tool" on the site: not
 before 20 Nov. The bundle holds 3,204 of the site's 3,851 releases, so a
 mark on the other 647 would send people to a tool that stops on them;
@@ -8230,7 +8234,7 @@ Week 2 begins with the bundle and locate.
 
 ### 38.13 Week 2, first half: the bundle and the rank step (19 Oct)
 
-Built the same evening Varad's answers came, with the test's expected
+Built the same evening the API side's answers came, with the test's expected
 numbers written before the code ran. `fixer/bundle.py` reads the bundle
 (§38.7's three tables and manifest; `Bundle.upgrade` is (from, to] in
 packaging's version order, with a release the bundle lacks, a package it
@@ -8251,14 +8255,14 @@ first of the three steps: the releases crossed with what the bundle says
 of each, a warning when any was not compared, the changes ranked, and a
 line saying locate and the rewrites are not in this version; exit 2 on
 any refusal; `--from` defaults to the one-step upgrade until the
-environment is read (§38.2). `pyproject.toml` under Varad's four
+environment is read (§38.2). `pyproject.toml` under the API side's four
 conditions (`fixer` alone, the bundle as package data, no pytest
 settings, dependencies packaging, griffe <3 and libcst); a console
 script `breakrank-fix`; checked by an editable install into a fresh venv
 here, where `breakrank-fix --version` and `--list` ran. `.gitignore`
 gains `*.egg-info/`, `build/`, `dist/` and `fixer/data/*.sqlite`: the
 bundle is built where data/ is, and whether a copy is committed for
-`pipx install` from a clone is Varad's call (a few megabytes, rebuilt
+`pipx install` from a clone is the API side's call (a few megabytes, rebuilt
 rarely).
 
 Tested by `scripts/test_fixer_bundle.py`, 48 checks on both pandas
@@ -8286,7 +8290,7 @@ changes. Expected on the Mac, from the 18 Oct files: 21,452 changes,
 dropped, as §33.6 and §33.10 have them. Locate is the second half of the
 week.
 
-**20 Oct: the build on the Mac, Varad's checks, and the second schema.**
+**20 Oct: the build on the Mac, the API side's checks, and the second schema.**
 The builder on the Mac wrote 351 packages, 3,204 releases (analysed_clean
 1,531, analysed 1,141, unknown 232, no_baseline 178, analysis_failed 61,
 yanked 37, no_source 24) and 21,452 changes, with 1,815 rows not changes
@@ -8302,17 +8306,17 @@ is the label's (§24), the most over the symbol and its export paths, by
 which `redis.Redis.__init__` is reached. So the bundle moved to schema
 2 with `alias_user_count` computed as ml/features/labels.py computes
 it, beside the exact `user_count`; the report's "used by" is the label's
-count and says so; a schema-1 bundle is refused by the reader. Varad
+count and says so; a schema-1 bundle is refused by the reader. The API side
 checked the branch against main the same afternoon: Render builds from
 the requirements file alone and copies pyproject.toml and `fixer/` as
 files, so no effect; CI runs nothing the branch touches and a trial merge
-is clean. He asked for one copy of the bundle to be committed, rebuilt
+is clean. The API side asked for one copy of the bundle to be committed, rebuilt
 only when the dataset changes, with the manifest's numbers in the commit
 message, and found that `data/` at the top of .gitignore already hid
 `fixer/data/`, so the line is now `!fixer/data/` (checked in a scratch
 repository: the bundle and `fixer/data/__init__.py` become committable,
 the top-level data/ and a stray .csv inside fixer/data stay ignored).
-His two setuptools notes are taken: `fixer.data` is a package of its own
+The API side's two setuptools notes are taken: `fixer.data` is a package of its own
 (an `__init__.py`, listed in `packages`, the bundle its package data), and
 the licence is `license = "MIT"` with `license-files`, on setuptools 77.
 Checked here by a non-editable install into a fresh venv from a tree
@@ -8322,9 +8326,9 @@ purpose for the second schema (the label's count without the export
 paths, as a sum, and the report showing the exact count); the last
 survived until the command-line check pinned the one symbol where the two
 counts differ. 50 checks now; 29 guards, 27 caught by a check and 2 by
-the builder's and the reader's own refusals. The fresh-clone test Varad
+the builder's and the reader's own refusals. The fresh-clone test the API side
 named (`pipx install .`, one run with the network off) is the 30 Oct
-checkpoint's.
+target's.
 
 **20 Oct, late, into 21 Oct: the locate step, week 2's second half.**
 Built with the expected hits written before the first run: the test's
@@ -8361,7 +8365,7 @@ bundle test's command-line case now asks for it), and an unexpected error
 is one line on stderr and exit 2, not a traceback and exit 1. The fixture
 project sits under `scripts/fixtures/alpha_app/` with the pretend
 installed package `alphalib` 1.0.0 and its dist-info under
-`scripts/fixtures/site/`, as Varad placed them in §38.12, not
+`scripts/fixtures/site/`, as the API side placed them in §38.12, not
 `tests/fixtures/` as §38.10 first wrote. The development venv needs
 `pip install -e .` once, which brings libcst in from `pyproject.toml`
 (`requirements.txt` is the pipeline's and stays so, §38.12); the 20 Oct
@@ -8747,7 +8751,7 @@ positional). The redundant second guard on unresolved hits in
 ### 38.15 Week 4: R2, pin the old default. The rule, fixed before the code (26 Oct)
 
 For the record, since §38.13 and §38.14 were written before their pushes:
-the bundle is 964eb85, locate 3e0c566 (22 Oct) and R1 d0d6a14 (24 Oct),
+the bundle is 0bf904f, locate 27432ec (22 Oct) and R1 f9276bf (24 Oct),
 all on ml/db-writer. R1 landed a week ahead of §38.10's plan, so R2
 starts 26 Oct. What follows was written and pushed before any of it ran.
 
@@ -9073,13 +9077,13 @@ unchanged, on Python 3.13 here with libcst 1.9.0 and griffe 2.4.1.
 
 ### 38.16 Week 5's sample: the ten downstream packages. The rule, fixed before the count (26 Oct)
 
-Week 4's commit is 78e837a (26 Oct, R2). R1 and R2 are in, so §38.6's
+Week 4's commit is 08bf6db (26 Oct, R2). R1 and R2 are in, so §38.6's
 second number is next: the fixer's precision on real downstream code,
 read by hand, on a sample named here before any run. The sample is
 chosen by `scripts/eval_sample.py` from two files, with the rule below
 written before the script ran on the real data [26 Oct, corrected: the
 rule and the script were written and delivered together; the run came
-first, its output sent at 10:48, and the push, a02c2df "wip", at 10:53,
+first, its output sent at 10:48, and the push, ff3effc "wip", at 10:53,
 with this section as it then stood]. The script downloads nothing;
 the run itself is week 5's.
 
@@ -9787,18 +9791,18 @@ This is the sample. The fixer has not run on any of the ten; week 5's
 venvs and runs start from here, each substitution from the reserves, if
 one is needed, recorded in this section with its reason.
 
-**Commits.** a02c2df (26 Oct, 10:53, "wip: eval_sample script with
+**Commits.** ff3effc (26 Oct, 10:53, "wip: eval_sample script with
 tests, notes") holds the first script, its 15-check test and this
 section as first written, and a .gitignore line meant to add `logs/`
 that landed on the end of `Thumbs.db`, which had no final newline, so
 the file read `Thumbs.dblogs/`; the next commit puts the two on their
-own lines. 0448be5 (26 Oct, 14:35) is that commit: the amended script,
+own lines. d6dce8c (26 Oct, 14:35) is that commit: the amended script,
 the 30-check test, this section through the amended run, and the
 .gitignore fix.
 
-### 38.17 The 30 Oct checkpoint, done on 28 Oct: a fresh clone, `pipx install`, one run with the network off
+### 38.17 The 30 Oct target, done on 28 Oct: a fresh clone, `pipx install`, one run with the network off
 
-Varad's fresh-clone test (§38.10, §38.13): install the tool from a
+The API side's fresh-clone test (§38.10, §38.13): install the tool from a
 clone of the public repository with nothing of the development tree on
 the path, then run it with the network off, so that the bundle inside
 the installed package and the old version read from the project's venv
@@ -9831,21 +9835,21 @@ remote: Compressing objects: 100% (189/189), done.
 remote: Total 1146 (delta 140), reused 181 (delta 77), pack-reused 873 (from 1)
 Receiving objects: 100% (1146/1146), 4.60 MiB | 4.26 MiB/s, done.
 Resolving deltas: 100% (672/672), done.
-0448be5 (HEAD -> ml/db-writer, origin/ml/db-writer) eval sample: one entry per source repository, the review's eighteen points taken, the first and the amended run recorded in NOTES 38.16; .gitignore: logs/ on its own line
-determining package name from '/Users/vaibhav/Projects/breakrank-fresh'...
+d6dce8c (HEAD -> ml/db-writer, origin/ml/db-writer) eval sample: one entry per source repository, the review's eighteen points taken, the first and the amended run recorded in NOTES 38.16; .gitignore: logs/ on its own line
+determining package name from '/Users/dev/Projects/breakrank-fresh'...
 Using Python 3.14.7 environment at: .
 Resolved 1 package in 1.28s
-      Built breakrank-fix @ file:///Users/vaibhav/Projects/breakrank-fresh
+      Built breakrank-fix @ file:///Users/dev/Projects/breakrank-fresh
 Prepared 1 package in 789ms
 Installed 1 package in 3ms
- + breakrank-fix==0.1.0 (from file:///Users/vaibhav/Projects/breakrank-fresh)
-installing breakrank-fix from spec '/Users/vaibhav/Projects/breakrank-fresh'...
+ + breakrank-fix==0.1.0 (from file:///Users/dev/Projects/breakrank-fresh)
+installing breakrank-fix from spec '/Users/dev/Projects/breakrank-fresh'...
 Using Python 3.14.7 environment at: .
 Resolved 8 packages in 1.30s
-      Built breakrank-fix @ file:///Users/vaibhav/Projects/breakrank-fresh
+      Built breakrank-fix @ file:///Users/dev/Projects/breakrank-fresh
 Prepared 8 packages in 760ms
 Installed 8 packages in 10ms
- + breakrank-fix==0.1.0 (from file:///Users/vaibhav/Projects/breakrank-fresh)
+ + breakrank-fix==0.1.0 (from file:///Users/dev/Projects/breakrank-fresh)
  + colorama==0.4.6
  + griffe==2.4.1
  + griffecli==2.4.1
@@ -9857,7 +9861,7 @@ Installed 8 packages in 10ms
   These apps are now available
     - breakrank-fix
 done! ✨ 🌟 ✨
-/Users/vaibhav/.local/bin/breakrank-fix
+/Users/dev/.local/bin/breakrank-fix
 breakrank-fix 0.1.0
 Hardware Port: Wi-Fi
 Device: en0
@@ -9869,8 +9873,8 @@ PING pypi.org (151.101.64.223): 56 data bytes
 redis 7.4.1 -> 8.0.0: 1 release(s) crossed, 134 change(s); bundle built 2026-10-20T17:03:32Z
   8.0.0          compared with the one before it: 134 change(s)
 
-project /Users/vaibhav/Projects/redisdemo: 1 file(s) read, 1 mention the import root(s) redis
-  old version redis 7.4.1 read from /Users/vaibhav/Projects/redis741/lib/python3.12/site-packages (import roots: redis): its classes' bases and signatures are known.
+project /Users/dev/Projects/redisdemo: 1 file(s) read, 1 mention the import root(s) redis
+  old version redis 7.4.1 read from /Users/dev/Projects/redis741/lib/python3.12/site-packages (import roots: redis): its classes' bases and signatures are known.
   2 line(s) use 49 of the 134 change(s), 2 hit(s): 2 resolved, 0 referenced, 0 unverified.
 
 PART 1  changes your code uses, in the site's order (shortest public path first, then by name):
@@ -10046,7 +10050,7 @@ changes found with griffe.
          self.r.set(key, value, 60)
 ```
 
-Read against what was expected: the clone's head is 0448be5; pipx
+Read against what was expected: the clone's head is d6dce8c; pipx
 built the wheel from the clone and installed it with its three
 dependencies (griffe 2.4.1, now split into griffelib and griffecli;
 libcst 1.9.0; packaging 26.3) under Python 3.14.7, pipx's default
@@ -10058,7 +10062,7 @@ the packet went nowhere); the report is the one of §38.15(c) to the
 character, two calls pinned, the diff printed, the old version read
 from the 3.12 venv's site-packages by a 3.14 interpreter, griffe
 2.4.1 reading what griffe 2.3.0 read on 26 Oct with the same result.
-The checkpoint is met: the installed tool carries its bundle, reads the
+The target is met: the installed tool carries its bundle, reads the
 old version from a venv it was not installed in, and needs no network.
 On the 30th the lines from the Wi-Fi off to the Wi-Fi on are repeated
 as the demo; nothing else is needed. The clone stays at ~/Projects/breakrank-fresh for that and
@@ -10070,16 +10074,16 @@ confused.
 
 ### 38.18 Week 5: the evaluation of §38.6 on the ten. The rule, fixed before any download (28 Oct)
 
-§38.17's commit is 689895b (28 Oct). The sample is §38.16's ten, the
+§38.17's commit is 71a169b (28 Oct). The sample is §38.16's ten, the
 measure is §38.6's second number, and what follows fixes everything
 §38.6 left open, before a byte is downloaded. Where this section and
 §38.6 differ in a word, §38.6 is the promise and this is how it is kept.
 
 **Where it runs.** On the Linux machine, as every heavy run has since
 §20 (the Mac's rule); the tool is `breakrank-fix` installed from the
-repository at 689895b into a venv there (`pip install -e .`), its
+repository at 71a169b into a venv there (`pip install -e .`), its
 griffe and libcst versions recorded by the harness. The fixer package
-has not changed since 78e837a.
+has not changed since 08bf6db.
 
 **The ten trees.** On the day the harness runs (stated in the manifest
 and here after), PyPI's JSON record of each sample package
@@ -10184,7 +10188,7 @@ holds: a package in the ten may meet an upgrade at no call site at all.
 
 **Bugs the evaluation finds.** Before the freeze of 13 Nov a bug in the
 fixer is fixed, the affected runs re-run and both results kept here;
-from 13 Nov a bug is recorded in the report and not fixed (§38.10).
+from 13 Nov a bug is recorded in the write-up and not fixed (§38.10).
 
 **The four choices in this, put to the author on 28 Oct with a
 recommendation each, and the recommendations taken.** (1) How much is
@@ -10207,7 +10211,7 @@ says the trees were read whole.
 expected values written before this run are the harness test's, on the
 fixture; the ten's counts are the result.
 
-**The harness, built 28 Oct, after edf076a.** Three scripts, each with
+**The harness, built 28 Oct, after 503068e.** Three scripts, each with
 its test on the fixture and its expectations written first.
 `scripts/eval_run.py`: the stages plan, resolve, fetch, old, new, run,
 count, draw, as above; `scripts/eval_sheet.py`: one numbered block per
@@ -10298,8 +10302,8 @@ as <stem>.<commit>.txt). Eleven checks and eight guards came with
 these; the counts above are the final ones.
 
 **The run, 28 Oct, on the Linux machine.** The tool: breakrank-fix
-0.1.0 from the tree at edf076a (the fixer package unchanged since
-78e837a), Python 3.13.17, griffe 2.4.1, libcst 1.9.0, packaging 26.3;
+0.1.0 from the tree at 503068e (the fixer package unchanged since
+08bf6db), Python 3.13.17, griffe 2.4.1, libcst 1.9.0, packaging 26.3;
 the old and new versions installed with Python 3.12's pip. The ten
 trees, the newest final release of each on PyPI that day (filename,
 size, upload date, the first twelve hex digits of the sha256 PyPI
@@ -10401,7 +10405,7 @@ Withheld: 356 calls in 19 runs, 30 drawn by Random(20261029), one from
 every run and the eleven over in proportion (dask/pandas 8, litellm/
 redis 5, imbalanced-learn/scikit-learn 4, the rest 1 or 2). The sheet:
 230 calls, every one with both signatures read. The harness, its
-tests and this record through the draw are c0d6ea0 (28 Oct, 16:03;
+tests and this record through the draw are 613b2ea (28 Oct, 16:03;
 the three tests 28, 9 and 6 ok on the Mac). The verdicts follow, in
 docs/eval/verdicts.csv and here.
 
@@ -10484,8 +10488,8 @@ recorded with his answer below.
 drawn call").** The review is set for 1 Dec, and on 19 Nov one call of
 the 230 had a verdict. The reading is divided between the project's
 two authors, by sheet number, fixed before either reads further:
-Vaibhav reads the rewritten calls #1 to #100 and the withheld calls
-#201 to #215; Varad reads the rewritten calls #101 to #200 and the
+Reader A reads the rewritten calls #1 to #100 and the withheld calls
+#201 to #215; Reader B reads the rewritten calls #101 to #200 and the
 withheld calls #216 to #230; 115 each. The sheet's order is the draw's
 (sample package, changed package, upgrade, file, line), so the cut
 falls inside litellm's calls and gives each reader all four suggested
@@ -10667,8 +10671,8 @@ unsafe, 4 of the 20 correct. The 71 in the three projects whose own
 tests turn warnings into errors are unchanged (dask 46,
 imbalanced-learn 16, prefect 9).
 
-**The readers' files (19 Nov).** `cards_vaibhav.txt` and
-`cards_varad.txt`, built from the sheet by a script kept with the
+**The readers' files (19 Nov).** `cards_reader_a.txt` and
+`cards_reader_b.txt`, built from the sheet by a script kept with the
 working files and not committed: they are the sheet in another order,
 and the record is docs/eval/verdicts.csv. The 53 groups read alike in
 34 plain-language kinds (one pin of one default, whatever the patch
@@ -10684,7 +10688,7 @@ before the reading, and that the calls which turned out to matter fall
 mostly in the second half is how the draw's order fell. The files went
 to the author on 19 Nov at 21:20.
 
-**The record before the reading is e0f81ca** (19 Nov, 21:15, on
+**The record before the reading is 69a57e9** (19 Nov, 21:15, on
 ml/db-writer; read back from the public branch on 22 Nov, the file the
 same to the byte as the one delivered): this section through the
 readers' files, committed by the author before his first verdict under
@@ -10964,7 +10968,7 @@ reports were kept nowhere else. What that leaves, and what was done
 about it, in three parts.
 
 First, the run's counts stand as printed above, committed on 28 Oct
-(c0d6ea0); the reports themselves no longer exist. The run can be made
+(613b2ea); the reports themselves no longer exist. The run can be made
 again from this section: the ten trees are named above with their
 sizes and hashes, and the upgrades are §38.16's. Until it is, the two
 totals the record's summary needs (643 rewritten calls, 356 withheld)
@@ -10994,8 +10998,8 @@ his file of 24 Nov, all 115 as suggested, and his last is the file of
 26 Nov.
 
 **Expected of the count, written before it (26 Nov).** By the two
-readers' files. Vaibhav: rewritten 100 read, correct 6, no-op 87,
-unsafe 3, wrong 4; withheld 15 read, nothing needed 15. Varad:
+readers' files. Reader A: rewritten 100 read, correct 6, no-op 87,
+unsafe 3, wrong 4; withheld 15 read, nothing needed 15. Reader B:
 rewritten 100 read, correct 0, no-op 77, unsafe 16, wrong 7; withheld
 15 read, justified 1, not justified 0, nothing needed 14. Together:
 200 of the 643 rewritten calls read and 443 unread, correct 6, no-op
@@ -11025,8 +11029,8 @@ rewritten calls read: 200 of 643 (443 unread): correct 6, no-op 164, unsafe 19, 
   statsmodels: 34 read: correct 0, no-op 34, unsafe 0, wrong 0
   wandb: 3 read: correct 0, no-op 2, unsafe 0, wrong 1
 withheld calls read: 30 of 356 (326 unread): justified 1, not justified 0, nothing needed 29
-Vaibhav: rewritten 100 read: correct 6, no-op 87, unsafe 3, wrong 4; withheld 15 read: justified 0, not justified 0, nothing needed 15
-Varad: rewritten 100 read: correct 0, no-op 77, unsafe 16, wrong 7; withheld 15 read: justified 1, not justified 0, nothing needed 14
+Reader A: rewritten 100 read: correct 6, no-op 87, unsafe 3, wrong 4; withheld 15 read: justified 0, not justified 0, nothing needed 15
+Reader B: rewritten 100 read: correct 0, no-op 77, unsafe 16, wrong 7; withheld 15 read: justified 1, not justified 0, nothing needed 14
 pins that add a warning under the new version: 116 of the 200 rewritten calls read: correct 0, no-op 100, unsafe 16, wrong 0 (counted beside the verdicts, never inside them)
 15 verdict(s) differ from the sheet's suggestion: #116, #117, #118, #129, #130, #131, #139, #140, #141, #142, #152, #153, #154, #155, #198
 docs/eval/verdicts.csv: 230 row(s)
@@ -11063,13 +11067,13 @@ on #106 alone; the totals above; no field holding a line break. The
 three evaluation tests give 11, 9 and 28.
 
 **Two commits, the code first.** On 26 Nov the public branch still
-stood at e0f81ca: the script and the test of 23 Nov had not been
+stood at 69a57e9: the script and the test of 23 Nov had not been
 committed. They go first, with the .gitignore line, and the record and
 this section after them, so that the history shows the code before the
 record. Both commits bear 26 Nov or later; the order of the work is as
 this section tells it, not as their dates do.
 
-**For the report (26 Nov), as counts.** On the ten sample packages, 86
+**For the write-up (26 Nov), as counts.** On the ten sample packages, 86
 runs on 28 Oct: 13,253 hits, 7,947 of them unverified; 643 calls
 rewritten (R1 1, R2 642), 356 withheld, 3 left to the user, 315
 needing nothing. Of the 200 rewritten calls read by the two readers
@@ -11093,8 +11097,8 @@ take the newest of the day: PyPI's record of each of the ten versions
 was read and holds the same file, size, upload date and sha256 as the
 table above (161,743,529 bytes in all), and those records were written
 into the manifest before the stage ran. Nothing else was changed: the
-same harness; the tool at 0.1.0 from the tree at e0f81ca (the fixer
-package as it has been since 78e837a; the tree not clean, the scripts
+same harness; the tool at 0.1.0 from the tree at 69a57e9 (the fixer
+package as it has been since 08bf6db; the tree not clean, the scripts
 of 23 Nov and this file being uncommitted there); griffe 2.4.1 and
 libcst 1.9.0 as on 28 Oct, Python 3.13.18 for 3.13.17 and packaging
 26.4 for 26.3; the old and new versions by Python 3.12's pip. The
@@ -11116,18 +11120,18 @@ the 13,253 hits, 3,182 are resolved and 2,124 referenced, beside the
 found 524 needing nothing, while R2 pinned 642, withheld 344, left 3
 to the user and found 38 needing nothing.
 
-**The two commits (26 Nov).** 1f04001, at 11:53: the script, its test
-and the .gitignore line. b251ea2, at 12:44: the record and this
-section through "For the report". Both are on the public branch and
+**The two commits (26 Nov).** 2864498, at 11:53: the script, its test
+and the .gitignore line. ba5ec33, at 12:44: the record and this
+section through "For the write-up". Both are on the public branch and
 were read back from it the same hour: the five files there are the
 ones built, to the byte, and the record's sha256 begins 15aaf097db43.
 The account of the run made again, above, was written after the file
-for b251ea2 had been sent and is not in it; it goes with the next
+for ba5ec33 had been sent and is not in it; it goes with the next
 commit.
 
 ## 39. Counts and one check made on 27 Nov
 
-Made while the results were being put together for the review of 1 Dec.
+Made while the results were being put together for the 1 Dec review.
 The first five are counts of something this notebook already holds, with
 no test behind them. The sixth is a check that was not in any rule fixed
 beforehand, and says so.
@@ -11157,7 +11161,7 @@ are not in it.
 forty and §38.15's fifty-six make 96: 90 caught by a check, 2 that
 stopped the run, 4 equivalent.
 
-**The API's tests, counted.** On main at a1c11c1, `python -m pytest
+**The API's tests, counted.** On main at c0489b4, `python -m pytest
 --collect-only -q` collects **49** tests in the five files under tests/:
 test_analyze.py 11, test_breakages.py 20, test_explanation.py 5,
 test_requirements_parser.py 11, test_startup.py 2. The full run on main
@@ -11291,14 +11295,14 @@ down here with the commits and the counts. Times are IST.
 ### 40.1 The merge
 
 Since 10 Oct the two halves of the project had been on two branches.
-The commit both share is c2fa88f (10 Oct). From there ml/db-writer had
-31 commits of its own, cb73049 of 11 Oct to a43276f of 28 Nov, and main
+The commit both share is acd7dbf (10 Oct). From there ml/db-writer had
+31 commits of its own, 3a75f52 of 11 Oct to eb2696a of 28 Nov, and main
 had 47 that ml/db-writer did not have, 24 of them not merge commits,
-the last being a1c11c1 of 16 Oct. Until 28 Nov main therefore had no
+the last being c0489b4 of 16 Oct. Until 28 Nov main therefore had no
 fixer and no evaluation harness, and its copy of this notebook ended in
 §35, at 6,022 lines.
 
-What each side had changed since c2fa88f:
+What each side had changed since acd7dbf:
 
 | side | files | where |
 |---|---|---|
@@ -11312,12 +11316,12 @@ conflict: each side had added lines at its end. ml/db-writer had added
 both sides were kept, the branch's first.
 
 It was done in two steps. main was merged into ml/db-writer first, so
-that the conflict was settled on the branch (f07a15c, 17:08), and pull
-request #37 then merged the branch into main (df9dd8f, 17:10). Against
-main as it stood before, df9dd8f changes 74 files, 48 added and 26
+that the conflict was settled on the branch (2b6d80c, 17:08), and pull
+request #37 then merged the branch into main (7025b01, 17:10). Against
+main as it stood before, 7025b01 changes 74 files, 48 added and 26
 modified, none deleted: 22,270 lines in and 439 out. Checked on the two
 trees: outside .gitignore, every file main's side had changed is in
-df9dd8f as it was on main, and every file the branch's side had changed
+7025b01 as it was on main, and every file the branch's side had changed
 is there as it was on the branch. The merge changed nothing under api/,
 db/, tests/, web/ or .github/, nor the Dockerfile or a requirements
 file.
@@ -11331,29 +11335,29 @@ so an image built from main now also carries scripts/, ml/ and fixer/.
 The 48 added files are 29.5 MB, 28.6 MB of that the offline bundle
 (fixer/data/breakrank.sqlite). Nothing under api/, db/ or tests/ imports
 from the three folders. Whether to keep them out of the image is
-Varad's to decide.
+The API side's to decide.
 
 ### 40.2 The CI workflow had not run a test since 14 Oct
 
-Seen the same hour: the run for the merge commit (run #54, df9dd8f on
+Seen the same hour: the run for the merge commit (run #54, 7025b01 on
 main) was red, and so was every run before it back to 14 Oct. The list
 of runs on the Actions page, read on 28 Nov, has 56 runs:
 
 | runs | what | result |
 |---|---|---|
-| #41 | main at ba97ec6, 14 Oct | passed (47 s); the last green before the gap |
-| #42 | pull request #32 as first opened (de116c4), 14 Oct | failed after 36 s: the job ran, and its last step, the tests, ended with exit code 1 |
+| #41 | main at b99927b, 14 Oct | passed (47 s); the last green before the gap |
+| #42 | pull request #32 as first opened (ca82873), 14 Oct | failed after 36 s: the job ran, and its last step, the tests, ended with exit code 1 |
 | #43 to #54 | seven pushes to branches and five merges into main (pull requests #32, #33, #34, #35 and #37), 14 Oct to 28 Nov | failed with no duration: no job started |
 | #55 | pull request #38, 28 Nov | passed (30 s) |
-| #56 | main at 97c56d9, 28 Nov | passed (34 s; the job `test` 31 s) |
+| #56 | main at 466b2b4, 28 Nov | passed (34 s; the job `test` 31 s) |
 
 Run #42 is a failure of the ordinary kind, and the hand-run below
-shows what it was. de116c4 had moved CI from the live database to a
+shows what it was. ca82873 had moved CI from the live database to a
 throwaway one. On a throwaway database the fixture's model, v0-fake, is
 the only model there is, so it is the one served, and two tests are
 written to fail in exactly that case: one asserts that the served model
 is not v0-fake, the other that the fixture's release comes back in the
-usage order because nothing scores it. c43f0a7 (14 Oct, 23:44, "CI: add
+usage order because nothing scores it. 262adbc (14 Oct, 23:44, "CI: add
 a stand-in live model so tests see production-like selection") is the
 cure for that: one more step, which inserts a newer model that scores
 nothing.
@@ -11371,7 +11375,7 @@ plain value, and in a plain value a colon followed by a space starts a
 mapping. The colon after `CI only` is one. On run #43 GitHub says
 "Invalid workflow file: .github/workflows/ci.yml#L48" and "You have an
 error in your yaml syntax on line 48"; PyYAML, on the file as it was at
-df9dd8f, says "mapping values are not allowed here", line 48, column
+7025b01, says "mapping values are not allowed here", line 48, column
 109, which is that colon. With the file unreadable its triggers cannot
 be read either, which is presumably why a failed run was recorded even
 for pushes to branches the workflow is not set to run on.
@@ -11381,7 +11385,7 @@ and pull requests #32 to #35 and #37 were merged into main under a red
 mark. Nothing was wrong with the suite. What was missing was the check,
 and nobody had looked at the mark.
 
-The correction is 3cff7cd (28 Nov, 17:21): the command is written as a
+The correction is da03a73 (28 Nov, 17:21): the command is written as a
 block, which YAML does not read into.
 
 ```
@@ -11390,15 +11394,15 @@ block, which YAML does not read into.
 ```
 
 Two lines in, one out, nothing else in the file touched. It went in as
-pull request #38 (merge 97c56d9, 17:24), and runs #55 and #56 are the
+pull request #38 (merge 466b2b4, 17:24), and runs #55 and #56 are the
 first green ones since #41. ml/db-writer was then brought level with
-main by a fast-forward, f07a15c to 97c56d9, so the two branches are the
-same commit. The branch ci/valid-workflow still exists at 3cff7cd and
+main by a fast-forward, 2b6d80c to 466b2b4, so the two branches are the
+same commit. The branch ci/valid-workflow still exists at da03a73 and
 can be deleted.
 
 **The job's steps, repeated by hand.** The log of a run can be read
 only when signed in, and the run's page shows no counts, so the seven
-steps of the job were repeated the same day on main at 97c56d9, exported
+steps of the job were repeated the same day on main at 466b2b4, exported
 to an empty directory: Python 3.12.3, requirements-dev.txt as pinned
 (fastapi 0.141.1, SQLAlchemy 2.0.52, psycopg 3.3.5, pytest 9.2.0), and
 an empty PostgreSQL 16.15 database in UTF8.
@@ -11421,7 +11425,7 @@ checked only against a database the pipeline has loaded.
 The same steps without the stand-in row, on a second empty database:
 **47 passed, 2 failed**, `test_fixture_model_never_wins_selection` and
 `test_unscored_falls_back_to_usage_ordering`. Both tests stood in the
-file at de116c4 as they do now, so this is what run #42 met; its own
+file at ca82873 as they do now, so this is what run #42 met; its own
 log was not read.
 
 *A sentence of §39 read against this.* §39 says that the full run of
@@ -11441,4 +11445,4 @@ Left as it is: the run's page carries a warning that
 actions/checkout@v4 and actions/setup-python@v5 target Node.js 20 and
 are being run on Node.js 24, and run #42's page a notice that
 ubuntu-latest moves to Ubuntu 26 from 19 Oct 2026. Neither stops a
-run. The workflow is Varad's.
+run. The workflow is the API side's.

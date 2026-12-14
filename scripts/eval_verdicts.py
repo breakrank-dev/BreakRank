@@ -51,8 +51,8 @@ RECORD = ["id", "kind", "sample", "changed", "from", "to", "file", "line",
           "column", "confidence", "symbol", "rules", "rules_applied",
           "suggested", "reason", "adds_warning", "reader", "verdict", "note"]
 # the split of the reading by sheet number, fixed on 19 Nov (NOTES §38.18)
-READERS = (("Vaibhav", ((1, 100), (201, 215))),
-           ("Varad", ((101, 200), (216, 230))))
+READERS = (("Reader A", ((1, 100), (201, 215))),
+           ("Reader B", ((101, 200), (216, 230))))
 WARNS = "[ADDS A WARNING"   # the sheet's mark in a reason
 
 

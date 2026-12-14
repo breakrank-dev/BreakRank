@@ -1,0 +1,12 @@
+# Documentation
+
+| Document | What it covers |
+|---|---|
+| [design.md](design.md) | Why BreakRank exists, its trade-offs, the feedback that shaped it and what testing taught. |
+| [decisions.md](decisions.md) | The dated log of engineering decisions, with the reason for each. |
+| [api-contract.md](api-contract.md) | The API's endpoints, response shapes and error format. |
+| [NOTES.md](NOTES.md) | The research notebook: every experiment, result and decision, in date order. |
+| [eval/verdicts.csv](eval/verdicts.csv) | The 230 hand-read verdicts from the fixer evaluation. |
+| [../bot/README.md](../bot/README.md) | The GitHub Action: what it does, its limits and the workflow file to copy. |
+| [../web/README.md](../web/README.md) | The website: what it is and how to run it locally. |
+| [../SECURITY.md](../SECURITY.md) | How to report a vulnerability. |

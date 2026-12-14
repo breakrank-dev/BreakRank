@@ -52,7 +52,7 @@ functions decide here.
 From 12 Oct the same two rules are counted over the WHOLE breakage table
 as well, scored or not (NOTES §33.5): the loader no longer writes such
 rows, and scripts/db_drop_versions.py removes the ones earlier loads
-wrote, so after it both numbers read 0. Varad's breakrank-fixture rows are
+wrote, so after it both numbers read 0. The API side's breakrank-fixture rows are
 left out of that count, as that script leaves them alone.
 """
 
@@ -120,7 +120,7 @@ def main() -> None:
                "leaves": sorted(VERSION_LEAVES | METADATA_LEAVES)}
         ).fetchall() if ours else []
         # The same candidates over the whole table, scored or not (§33.5),
-        # Varad's fixture rows left out.
+        # The API side's fixture rows left out.
         in_table = conn.execute(text(r"""
             SELECT b.symbol_path, b.kind, b.detail ->> 'griffe_message'
             FROM breakage b

@@ -4,7 +4,7 @@ How many releases did we step over, and why?
     python scripts/window_gaps.py
     python scripts/window_gaps.py --workers 12 --out data/window_gaps.csv
 
-Varad asked for this on 15 Sep, and he was right to: "wheel-only releases
+The API side asked for this on 15 Sep, rightly: "wheel-only releases
 are probably rare" does not survive a review. "0.x% of releases in our
 windows, here is the table" does.
 
@@ -53,7 +53,7 @@ NOTE THE COUNT IS A LOWER BOUND ON THE REAL THING. It counts invisible
 RELEASES, which need two clean pairs each. Clean PAIRS are strictly more
 numerous and cannot be counted from outside at all — that needs the
 ingest to record every release it considered, which is the work behind
-Varad's analysis_status = 'analysed_clean'.
+The API side's analysis_status = 'analysed_clean'.
 
 Read-only: one GET per package, nothing written unless --out is passed.
 """
@@ -240,7 +240,7 @@ def main() -> None:
         df.sort_values(["package", "version"]).to_csv(args.out, index=False)
         print(f"\n  full table -> {args.out}")
         print("  This is also the source for analysis_status = 'no_source'")
-        print("  and 'yanked' in Varad's release table.")
+        print("  and 'yanked' in the API side's release table.")
 
 
 if __name__ == "__main__":

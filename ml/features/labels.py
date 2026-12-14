@@ -279,7 +279,7 @@ def sanity_report(df: pd.DataFrame) -> None:
     print("\nWHERE THE HEURISTIC AND THE FACT DISAGREE")
     print(f"  scoped says used, alias graph says no: {int(scoped_only.sum()):,}")
     print("    ^ candidate FALSE POSITIVES of the leaf-name heuristic — the")
-    print("      thing Varad's decision-10 worried about, now countable.")
+    print("      thing decision 10 worried about, now countable.")
     print(f"  alias graph says used, scoped says no:  {int(alias_wins.sum()):,}")
     print("    ^ real usage the heuristic was too cautious to claim.")
 

@@ -346,7 +346,7 @@ def main() -> None:
         print(f"\nDry run. Nothing was changed. To apply rules 1 and 2 to "
               f"exactly these {n:,} releases:\n  python "
               f"scripts/db_repair_counts.py --expect {n}\nFirst: send this "
-              "output to Varad, with the rule 3 decisions proposed (NOTES "
+              "output to the API side, with the rule 3 decisions proposed (NOTES "
               "§33.7, §33.9).")
         return
     if args.expect != n:
