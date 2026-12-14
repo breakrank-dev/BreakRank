@@ -18,7 +18,7 @@ removes the ones earlier loads wrote, whichever load it was: the rule is
 about what a row is, not which run produced it. A removed version
 constant, or one changed to `unset`, is a change, and stays.
 
-Not the rows of the package `breakrank-fixture`, which are Varad's
+Not the rows of the package `breakrank-fixture`, which are the API side's
 (§8.1): they are counted and left alone.
 
 WHAT GOES WITH THEM, in the same transaction:
@@ -29,7 +29,7 @@ WHAT GOES WITH THEM, in the same transaction:
     analysed_clean, which is what the loader writes for it now: it was
     diffed, and what the diff found was its version string.
 
-WHY --expect, AND NOT --yes. The number Varad reads in the dry run must
+WHY --expect, AND NOT --yes. The number the API side reads in the dry run must
 be the number that goes. So this deletes only when told the count it
 should find, and refuses before the transaction opens if the table has
 moved: a load in between, a different database, a changed rule.
@@ -41,7 +41,7 @@ and they are not "superseded" or "un-importable" rows but a kind of their
 own, so they get a script of their own, and db_prune's guard stands.
 db_prune counts them as a category it never deletes.
 
-THE ORDER ON NEON (§33.5): this dry run; its output to Varad; a Neon
+THE ORDER ON NEON (§33.5): this dry run; its output to the API side; a Neon
 branch made as the restore point; this script with --expect; then
 `python ml/db.py` (no --scores: the scores stand), which writes the
 releases the files cannot establish as `unknown`; then db_prune's dry run.
@@ -66,7 +66,7 @@ RULES = ("version string", "package metadata")
 def marked(rows: pd.DataFrame) -> pd.DataFrame:
     """The table's rows with two columns added: `rule`, which of the two
     rules marks the row ("" for neither), and `fixture`, whether it is
-    Varad's. build.py's functions read `symbol`, `kind` and `explanation`,
+    the API side's. build.py's functions read `symbol`, `kind` and `explanation`,
     the names changes.csv uses, so the table's columns are given those
     names in the SELECT below. A version string that is also a metadata
     name (there is none today) counts once, as a version string."""
@@ -224,7 +224,7 @@ def main() -> None:
     if args.expect is None:
         print(f"\nDry run. Nothing was deleted. To delete exactly these "
               f"{n:,} rows:\n  python scripts/db_drop_versions.py --expect "
-              f"{n}\nFirst: send this output to Varad, and make a Neon "
+              f"{n}\nFirst: send this output to the API side, and make a Neon "
               "branch as the restore point (NOTES §33.5).")
         return
     if args.expect != n:

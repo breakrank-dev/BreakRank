@@ -17,7 +17,7 @@ Nine cases (NOTES §33.5, §33.6, §33.7):
      whose VALUE changed goes; a removed one, one changed to `unset`, a
      class's VERSION and a row the rule cannot read stay. build.py's own
      two functions decide, from symbol_path, kind and griffe_message.
-  2. Varad's breakrank-fixture rows are counted and left alone.
+  2. The API side's breakrank-fixture rows are counted and left alone.
   3. The plan: which releases lose rows, which are left with none, and
      which of those read 'analysed' and so become analysed_clean.
   4. The one transaction, in order: the rows' predictions, the rows, the
@@ -33,7 +33,7 @@ Nine cases (NOTES §33.5, §33.6, §33.7):
      builds "what we sent" from the rows the loader sends.
   8. db_drop_split.py (read only) splits the marked rows and the emptied
      releases into today's changes.csv and earlier loads, and compares the
-     file's all-clear with the table's both ways (Varad's question of
+     file's all-clear with the table's both ways (the API side's question of
      15 Oct).
   9. db_prune.py recounts the releases it deletes rows from, in the same
      transaction, and names a release left with no row instead of
@@ -150,7 +150,7 @@ def case_rule(m: pd.DataFrame) -> None:
 
 
 def case_fixture(p: dict) -> None:
-    print("\n2. VARAD'S FIXTURE ROWS ARE COUNTED AND LEFT ALONE")
+    print("\n2. THE API SIDE'S FIXTURE ROWS ARE COUNTED AND LEFT ALONE")
     check("the fixture's version string is not among the doomed",
           11 in p["doomed"], False)
     check("but it is counted", p["fixture_skipped"], 1)
@@ -638,7 +638,7 @@ def case_live() -> None:
     with_fixture = pd.concat([releases, pd.DataFrame([
         {"package": FIXTURE_PACKAGE, "version": "1.0.0", "released_at": "",
          "status": "analysed_clean", "n_changes": 0}])], ignore_index=True)
-    check("Varad's fixture package is never re-analysed, whatever a file "
+    check("the API side's fixture package is never re-analysed, whatever a file "
           "says of it (the files agree on it vacuously)",
           (FIXTURE_PACKAGE, "1.0.0") in db.live_releases(changes,
                                                          with_fixture),

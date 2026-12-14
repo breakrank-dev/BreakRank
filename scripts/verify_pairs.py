@@ -3,7 +3,7 @@ Are we really diffing consecutive release pairs?
 
     python scripts/verify_pairs.py
 
-Asked by Varad before loading 23,024 rows, and it is exactly the right
+Asked by the API side before loading 23,024 rows, and it is exactly the right
 question to ask first: decision 7 needs consecutive pairs, because
 "breaking changes hide in patch releases" is the project's premise and
 `via_version` has to name the release that actually introduced a change.

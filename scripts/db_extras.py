@@ -15,7 +15,7 @@ we sent landed — but six rows of unknown origin will be served by the API
 as if they were real findings, and a demo that shows a made-up breaking
 change is worse than one that shows none.
 
-The likely explanation is boring: Varad needed rows to build the API
+The likely explanation is boring: the API side needed rows to build the API
 against before the pipeline produced any, so he wrote a few by hand. This
 script confirms or refutes that instead of assuming it.
 
@@ -54,7 +54,7 @@ def not_sent_any_more(extra: list, in_db: dict) -> set:
     """The rows among `extra` that the loader stopped writing on 12 Oct
     (NOTES §33.5): version strings and package metadata, by ml/db.py's
     not_a_change() read from the table's own symbol, kind and griffe
-    message, Varad's fixture rows excepted. They sit in the table until
+    message, the API side's fixture rows excepted. They sit in the table until
     scripts/db_drop_versions.py removes them, and they are named as what
     they are rather than classed as superseded, as db_prune does."""
     if not extra:
@@ -310,7 +310,7 @@ def main() -> None:
 
     print("\n" + "-" * 68)
     print("NOT RUN — this is a suggestion, not an action. These rows are in")
-    print("a table Varad also writes to, so agree with him before deleting")
+    print("a table the API side also writes to, so agree with that side before deleting")
     print("anything. If you both decide they are fixtures:\n")
     removable = bad + superseded
     if removable:

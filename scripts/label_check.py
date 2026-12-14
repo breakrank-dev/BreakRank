@@ -185,7 +185,7 @@ def main() -> None:
 
     print("\n" + "=" * 70)
     print("  Write the answers into docs/NOTES.md while they are fresh.")
-    print("  An examiner will ask why the rate is what it is, and 'I")
+    print("  A reviewer will ask why the rate is what it is, and 'I")
     print("  measured it and here is the decomposition' is the answer.")
     print("=" * 70)
 

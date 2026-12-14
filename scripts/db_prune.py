@@ -48,7 +48,7 @@ three different things and only two of them should go:
       not of their upgrade. Deleting these would make the product worse to
       satisfy a tidiness rule. Accumulation is correct here.
 
-Varad's fixtures fall into the third group and are therefore never
+The API side's fixtures fall into the third group and are therefore never
 touched by this script: since migration 005 they are the package
 breakrank-fixture, which no changes.csv contains. That is luck rather
 than design — the classifier cannot tell a fixture from a real aged-out
@@ -105,7 +105,7 @@ def classify(found: list, ours: set, live_rel: set) -> dict:
 
     The version-string and package-metadata rows come first, whatever
     else they are: they go through scripts/db_drop_versions.py, not here,
-    and as there Varad's fixture rows are not among them. Then, for a row
+    and as there the API side's fixture rows are not among them. Then, for a row
     the current changes.csv does not have: an un-importable root is wrong
     wherever it came from; a row of a release the current run re-analysed
     is superseded; the rest aged out of the window and are kept (NOTES

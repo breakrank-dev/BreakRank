@@ -181,7 +181,7 @@ def changes() -> list:
 
 
 def extra_changes() -> list:
-    """Three more, for the corners the review of 20 Oct named: a removed
+    """Three more, for the corners the 20 Oct code review named: a removed
     MODULE, a symbol whose export path is under another import root, and
     a classmethod."""
     return [

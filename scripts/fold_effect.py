@@ -10,7 +10,7 @@ holdout begins (ml/holdout.py). §11.5 was measured on 15 Sep at
 no longer be repeated. The table in §11.5 stays the record of it. Holdout
 rows are dropped from both datasets before anything is split.
 
-THE QUESTION, asked by Varad on 15 Sep and worth asking.
+THE QUESTION, asked by the API side on 15 Sep and worth asking.
 
 PR-AUC went 0.3465 -> 0.5137 in the same step that removed 13,694
 inherited-duplicate rows (NOTES §10.2). Those two facts arriving together

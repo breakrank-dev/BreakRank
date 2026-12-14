@@ -104,7 +104,7 @@ CHANGES, PACKAGES, USAGE = (DATA / "changes.csv", DATA / "packages.csv",
                             DATA / "usage.csv")
 RELEASES = DATA / "releases.csv"
 
-# The values release.analysis_status accepts, from Varad's migrations 005,
+# The values release.analysis_status accepts, from the API side's migrations 005,
 # 006 and 007. releases.csv also records `pre_release` and `dev_release`:
 # the ingest filtered those out before analysing anything, and the
 # database has no value for them, so they are skipped and counted rather
@@ -123,7 +123,7 @@ CHAIN_STATUSES = {"analysed", "analysed_clean", "no_baseline",
 # about the release, not about our run, and is written as it comes.
 COMPARED = {"analysed", "analysed_clean"}
 NOT_COMPARED = {"no_baseline", "analysis_failed", "no_source"}
-# Varad's hand-written rows, for the API to be built against before the
+# The API side's hand-written rows, for the API to be built against before the
 # pipeline produced any (NOTES §8.1). No changes.csv names this package,
 # and nothing on this side deletes or counts its rows as its own.
 FIXTURE_PACKAGE = "breakrank-fixture"
@@ -388,7 +388,7 @@ def planned_statuses(changes: pd.DataFrame, releases) -> dict:
     releases.csv's rows). A release not here is one today's files do not
     name, or name only in a package the files disagree on, or name only as
     the older side of a pair: the loader writes it no status of today's.
-    Varad's fixture package is left out whatever a file says (NOTES §8.1).
+    The API side's fixture package is left out whatever a file says (NOTES §8.1).
     The reading db_prune's live set and the repair step's hold notes share
     with the loader (§33.9)."""
     known, _unknown, _report = release_plan(changes, releases)
@@ -732,7 +732,7 @@ def connect():
     url = os.environ.get("DATABASE_URL")
     if not url:
         sys.exit("DATABASE_URL is not set.\n"
-                 "Put it in .env, which is gitignored. Get it from Varad over "
+                 "Put it in .env, which is gitignored. Get it from a maintainer over "
                  "a private channel — never in a commit, an issue, or a "
                  "screenshot.")
 
@@ -762,7 +762,7 @@ def check_schema(conn, allow_lossy: bool) -> dict[str, bool]:
                "prediction"} - have.keys()
     if missing:
         sys.exit(f"missing tables: {sorted(missing)}\n"
-                 "Run db/apply_migrations.py, or ask Varad which migrations "
+                 "Run db/apply_migrations.py, or ask the API side which migrations "
                  "are applied.")
     if "explanation" in have["breakage"]:
         sys.exit("breakage still has an `explanation` column — migration 003 "
@@ -777,7 +777,7 @@ def check_schema(conn, allow_lossy: bool) -> dict[str, bool]:
                "6.8% of rows silently lost, including 6 of\nthe 7 "
                "typing_extensions.TypedDict parameter removals.\n")
         if not allow_lossy:
-            sys.exit(msg + "\nAsk Varad to land migration 004, or rerun with "
+            sys.exit(msg + "\nAsk the API side to land migration 004, or rerun with "
                      "--allow-missing-sub-target\nto load a knowingly lossy "
                      "copy for testing.")
         print("!" * 68 + f"\n{msg}Loading anyway because you asked.\n"
@@ -1060,7 +1060,7 @@ def write_all(conn, changes, usage, packages, caps, score_map,
     # `ORDER BY trained_at DESC LIMIT 1`. One re-score of a superseded run
     # would have put it back on the site.
     #
-    # This is the mirror of the bug Varad found on his side: his seed used
+    # This is the mirror of the bug found on the API side: the seed used
     # DEFAULT now(), so the fixture silently became newest on every reseed.
     # Same bug, opposite direction, both fixed before there were two real
     # models to confuse.

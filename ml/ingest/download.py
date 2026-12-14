@@ -77,7 +77,7 @@ def list_releases_with_meta(
     """
     Releases plus the package-level metadata, from ONE PyPI request.
 
-    The metadata half feeds Varad's `package` table. Split out rather than
+    The metadata half feeds the API side's `package` table. Split out rather than
     fetched separately because we already have the JSON in hand — a second
     request per package would be 400 extra round trips for a field that is
     sitting right there in the response.

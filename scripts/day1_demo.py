@@ -13,7 +13,7 @@ data/day1_changes.csv.
 When it finishes, open that CSV in Numbers or Excel. Those rows are real
 breaking changes in real libraries that real people depend on. That file
 is the first honest evidence that this project is going to work — and the
-Sunday 13 September milestone is the same thing at 5,000 rows.
+13 September target is the same thing at 5,000 rows.
 """
 
 import pathlib

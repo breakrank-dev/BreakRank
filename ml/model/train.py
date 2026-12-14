@@ -37,7 +37,7 @@ groups are version pairs and the objective is lambdarank.
 
 `--objective binary` trains a plain classifier instead. Worth running: if
 the classifier wins, say so and ship it. Assuming the fancier tool is
-better is how people end up defending a worse model in a viva.
+better is how people end up defending a worse model in a review.
 
 VALIDATION IS TEMPORAL TOO. Early stopping needs data the model has not
 seen, and taking it randomly out of train would leak the future backwards

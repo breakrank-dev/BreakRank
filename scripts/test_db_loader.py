@@ -66,7 +66,7 @@ Three more from 12 Oct (NOTES §33.5), on a second fixture:
  11. check_schema reads which statuses the database accepts from its own
      CHECK constraint, and assumes `unknown` only when it names it.
 
-The same fixture was also loaded into a real Postgres built from Varad's
+The same fixture was also loaded into a real Postgres built from the API side's
 migrations 001-006, 001-005 and 001-004, first with the old loader
 (reproducing both bugs exactly as Neon shows them) and then with this
 one; on 12 Oct the second fixture went the same way through 001-007. That

@@ -42,8 +42,8 @@ Six baselines, weakest first:
                symbol (F41, NOTES §34). The ranker's top feature, alone,
                with nothing fitted. The ablation found the two
                reachability features matching all 17 (§32.3); this is
-               the rule anyone could write down from that, and the one an
-               examiner will ask about. Most of its scores tie, and
+               the rule anyone could write down from that, and the one a
+               reviewer will ask about. Most of its scores tie, and
                every number averages over the order of the ties (F42,
                F44). It ships (NOTES §36.2).
 

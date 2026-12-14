@@ -10,8 +10,8 @@ is scripts/fixtures/rewrite_app/: cases.py, one call per line for R1
 (and, since week 4, R2 on the same calls), and defaults.py, one call per
 line for R2 (NOTES §38.15), against the pretend package alphalib 1.0.0
 (scripts/fixtures/site/) with the forty-five changes of
-scripts/test_fixer_locate.py (its twelve, the review's three, seven for
-R1's cases, twenty-three for R2's and the review of R2). Client.__init__(self, host, port=6379,
+scripts/test_fixer_locate.py (its twelve, the code review's three, seven for
+R1's cases, twenty-three for R2's and the code review of R2). Client.__init__(self, host, port=6379,
 db=0, retries=3) has port and db MOVED and retries re-defaulted 3 -> 5;
 Base.send(self, payload, timeout=10) has timeout made keyword-only;
 helper(a, b, /, c, *, d=1) has b MOVED, a positional-only parameter, and

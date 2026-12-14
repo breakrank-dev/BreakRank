@@ -128,8 +128,8 @@ def _pypi():
 check(
     "PyPI API is reachable",
     _pypi,
-    "Check your internet. If you are on college wifi, try a phone hotspot — "
-    "some campus networks block package downloads.",
+    "Check your internet. If you are on a restricted network, try a phone hotspot — "
+    "some networks block package downloads.",
 )
 
 

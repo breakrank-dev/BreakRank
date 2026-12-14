@@ -7,7 +7,7 @@ before them.
 READ ONLY. Every statement in this file is a SELECT, so it is safe to run
 against the live database before or after scripts/db_drop_versions.py.
 
-VARAD'S QUESTION (15 Oct, NOTES §33.6). The deletion step's dry run marked
+THE API SIDE'S QUESTION (15 Oct, NOTES §33.6). The deletion step's dry run marked
 2,336 rows on Neon where §33.2 had counted 1,815 in labelled.csv, and
 1,120 releases left with nothing where §33.2 had counted 895. Both
 differences are the rows earlier loads left behind: the loader upserts and
