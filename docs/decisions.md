@@ -4,9 +4,9 @@ A running log of choices made on the web/backend side of BreakRank, with the
 reasoning behind each one. Written at the time the decision was made, not
 reconstructed afterwards.
 
-The point of this file is that in April, when the report is being written and
-someone asks "why Render?" or "why isn't that an ORM?", the answer is here with
-a date on it instead of being guessed at four months late.
+The point of this file is that when someone later asks "why Render?" or "why
+isn't that an ORM?", the answer is here with a date on it instead of being
+reconstructed from memory.
 
 Decisions that code comments and reviews refer to by number are numbered: 1 to
 8 are in the contract section below, 9 to 14 are in `docs/api-contract.md`, and
@@ -320,7 +320,7 @@ and updated .env, the GitHub Actions secret, Render's environment, and the
 pipeline side. Secrets move over direct message only, never in a commit,
 issue, PR comment, or chat.
 
-## [date] — Migration 005 and the fixture rename
+## 15 September 2026 — Migration 005 and the fixture rename
 
 ### release.analysis_status is an enum, not a boolean
 A release can be absent from our data for five different reasons, and
@@ -358,7 +358,7 @@ no predictions, which makes the usage fallback look correct whether or not it
 is. Fixed with an autouse module-scoped fixture that enters the client's
 context, plus an explicit `is not None` assertion so it can't regress silently.
 
-## [date] — Day 3
+## 18 September 2026 — API structure and tests
 
 ### API split into routes / services / schemas
 Routes handle HTTP, services hold logic, schemas define shape. The explanation
@@ -459,3 +459,12 @@ Why: CI can't touch real data and no longer needs the database secret.
 **25. Deleting data: dry run, exact count, restore point (15 Oct 2026)**
 
 Every step that deletes or rewrites rows has a read-only dry run, and the two new steps (the version/metadata delete, the repair) apply only with --expect <the dry run's count> and refuse if the table changed in between; db_prune applies with --yes behind its 5% guard and recounts the releases it deletes from. A Neon branch is made just before as the restore point. Run on 15 Oct: 2,336 version/metadata rows deleted, 316 releases repaired, 72 rows pruned, 5 more releases repaired after the prune. The rules are NOTES §33.5 and §33.7, the runs §33.6 and §33.8.
+
+---
+
+## December 2026 — Decision 26
+
+**26. Releases use fixed version tags (v0.1.0 first)**
+
+Releases use fixed version tags, starting with v0.1.0. Users pin the action and the CLI to a tag, never to main or a branch. Tags are never moved or force-pushed.
+Why: a pinned tag always resolves to the same code, so a workflow or an install that worked yesterday works the same way today.
