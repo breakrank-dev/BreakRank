@@ -7,7 +7,7 @@ column IS the interface. This file holds the definitions both sides froze
 on 3 September 2026:
 
     docs/api-contract.md   (feat/database-schema branch) — the full contract
-    pipelinechangesrequired.md                           — the summary the API side sent
+    an internal change request, Sep 2026                 — the summary the API side sent
 
 Nothing in here may drift quietly. If a definition needs to change, that is
 a conversation with the API side and a PR touching docs/api-contract.md — not an
