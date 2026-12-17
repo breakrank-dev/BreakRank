@@ -41,26 +41,47 @@ and a classmethod called on the class (`Redis.from_url(...)`) are offset
 by one and an explicit-self call (`Redis.set(r, ...)`) or a staticmethod
 is not.
 
-R2 (NOTES §38.15) takes the same call and the function's
-PARAMETER_CHANGED_DEFAULT rows (old and new value from the bundle) and
-PARAMETER_CHANGED_REQUIRED rows (the old default read from the old
-signature, since griffe's message carries none): a parameter the call
-does not pass gets `name=<old default>` appended, when the old default is
-a plain literal, `plain`: it parses with ast.literal_eval, it is not a
-mutable container, also inside a tuple (a shared default and a fresh one
-are different programs), and where the new default is a literal too the
-two differ in value or type (`cosmetic`; griffe renders a constant
-default with repr, so a row that differs only in spelling does not occur
-in the data, 0 of 601 plain old values in the bundle, and the check is a
-guard against a reader that compares text). The
-pins go after the last argument in the old signature's order, as
+R2 (NOTES §38.15; made stricter in §41, after the reading of §38.18) takes
+the same call and the function's PARAMETER_CHANGED_DEFAULT rows (old and
+new value from the bundle) and PARAMETER_CHANGED_REQUIRED rows (the old
+default read from the old signature, since griffe's message carries
+none): a parameter the call does not pass gets `name=<old default>`
+appended, when all of this holds.
+  - The old default is a plain literal, `plain`: it parses with
+    ast.literal_eval and is not a mutable container, also inside a tuple
+    (a shared default and a fresh one are different programs).
+  - It is a value the call can be said to have relied on,
+    `why_not_chosen`: not None and not `...`, which say that the library
+    decides, and not a string that says the same in a word ('default',
+    'deprecated', 'warn', scikit-learn's values of transition). In
+    §38.18, 27 of the 30 calls read as unsafe or wrong carried a pin of
+    None.
+  - The new default is a plain literal too, `why_new_blocks`. None
+    counts. A sentinel or a named constant does not (pandas's
+    `lib.no_default`, redis's `SENTINEL`, `...`): what the parameter now
+    means cannot be read from it, and a default that becomes a sentinel
+    is usually a parameter on its way out. Nor does a string that says so
+    ('deprecated').
+  - The two differ in value: a pair of the same value and type spelled
+    differently (`cosmetic`; griffe renders a constant default with repr,
+    so such a row does not occur in the data, 0 of 601 plain old values
+    in the bundle, and the check is a guard against a reader that
+    compares text) and a pair equal in value and not in type
+    (`same_value`: 0 -> False, 5 -> 5.0) are listed and not pinned.
+  - Every changed default the call leaves unpassed can be pinned so. A
+    partial pin is never made: redis 8.0's timeouts pinned beside a retry
+    default that could not be gave a call that neither version had
+    (§38.18, #116 to #118).
+The rule of §41 only takes pins away: every pin it makes, 0.1.0 made.
+The pins go after the last argument in the old signature's order, as
 `name=value`; a call that ends with a trailing comma on its own line gets
 one pin per line with the arguments' indentation and the comma last; a
 bare generator argument (`f(x for x in y)`) takes its parentheses, since
 it is legal alone and not beside another argument.
 What is not pinned is said with the old and new value: an old default
 that is not a plain literal (redis's `retry=Retry(...)`), a mutable
-container, a positional-only parameter (no name to pass).
+container, a positional-only parameter (no name to pass), a placeholder,
+a new default that is not a plain value or marks a deprecation.
 
 R2 is withheld, with the reason, when:
   - the old signature could not be read, for any pin that is not already
@@ -77,10 +98,17 @@ R2 is withheld, with the reason, when:
     cannot be pinned (the call will not run on the new version whatever
     else is done), and one name resolving to two functions of the old
     version with different signatures; the pins are printed as what
-    they would be.
+    they would be;
+  - not every changed default the call leaves unpassed can be pinned:
+    none is, each one's reason is printed, and the pins that could be
+    made are printed as what they would be.
 R2 is "left to you", a third outcome, when there is nothing to pin and a
 row it cannot pin: the row is said, with its values, so the user can
-set it (redis's `retry`).
+set it (redis's `retry`; pandas 3.0's `copy`, None -> lib.no_default).
+A call 0.1.0 withheld, left to the user or found needing nothing gets
+the same outcome here: the rows §41 stops pinning still count as pins
+where the question is whether the call can be read at all (the old
+signature unread, an unpacking, a call already wrong).
 
 Both rules: libcst makes the edit and keeps the file's formatting,
 comments, quotes, line endings and byte-order mark, so the diff shows the
@@ -181,6 +209,62 @@ def cosmetic(old: str, new: str) -> bool:
     except Exception:  # noqa: BLE001
         return False
     return type(a) is type(b) and a == b
+
+
+# ---------------------------------------------- R2's stricter conditions
+#
+# NOTES §41. `plain` and `cosmetic` above keep their meaning of 0.1.0:
+# scripts/eval_sample.py chose the evaluation's sample with them.
+
+# An old default that is one of these words was never a value the call
+# relied on: scikit-learn's 'warn' and 'deprecated' mark a parameter in
+# transition, and its make_scorer's 'default' did the same (§38.18, #68).
+PLACEHOLDERS = frozenset({"default", "deprecated", "warn"})
+
+
+def why_not_chosen(text: str) -> str | None:
+    """Why a plain old default is still not pinned, in words, or None
+    when it is a value the call can be said to have relied on. None and
+    `...` say that the library decides, and a placeholder string says the
+    same in a word; stated in the call, each may mean something else to
+    the new version, or be refused by it."""
+    try:
+        value = _value(text)
+    except Exception:  # noqa: BLE001 - not a literal: `why_not_plain` says so
+        return None
+    if value is None or value is Ellipsis:
+        return "is a placeholder, not a value"
+    if isinstance(value, str) and value.lower() in PLACEHOLDERS:
+        return "is a placeholder, not a value"
+    return None
+
+
+def why_new_blocks(text: str) -> str | None:
+    """Why the NEW default keeps the old one from being pinned, in words,
+    or None. A new default that is not a plain literal is a sentinel or a
+    named constant, and what the parameter now means cannot be read from
+    it; `...` is a sentinel too. A string that says "deprecated" marks a
+    parameter the new version warns about as soon as it is passed."""
+    try:
+        value = _value(text)
+    except Exception:  # noqa: BLE001 - a name, a call, an expression
+        return "which is not a plain value"
+    if value is Ellipsis:
+        return "which is not a plain value"
+    if isinstance(value, str) and "deprecat" in value.lower():
+        return "which marks the parameter as deprecated"
+    return None
+
+
+def same_value(old: str, new: str) -> bool:
+    """True when old and new are literals equal in value, whatever their
+    type (0 and False, 5 and 5.0): the value the call relied on is still
+    the default, and nothing is pinned. `cosmetic` is the case of the
+    same type as well."""
+    try:
+        return bool(_value(old) == _value(new))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _short(value: str) -> str:
@@ -409,12 +493,18 @@ def plan_r2(plan: Plan, hit: Hit, rows: list[Change], params,
         by_position = {p.name for p in named[:hit.positional]}
 
     # Each row: a candidate (name, old value, "now ..."), already passed,
-    # a row that cannot be pinned (name, why), or a cosmetic row. Rows in
-    # the old signature's order where it is known, else as they come.
+    # a row that cannot be pinned (name, why), a cosmetic row, or a row
+    # equal in value. Rows in the old signature's order where it is
+    # known, else as they come. `held` names the rows only §41's
+    # conditions keep from being pinned: 0.1.0 pinned them, so they count
+    # as pins wherever the question is whether the call can be read at
+    # all, and a call 0.1.0 withheld is withheld here for the same reason.
     candidates: list[tuple[str, str, str]] = []
     passed: list[str] = []
     not_pinned: list[tuple[str, str]] = []
     spelling: list[str] = []
+    equal: list[str] = []
+    held: list[str] = []
     unread: list[str] = []             # now-required rows, signature unread
     for c in sorted(r2rows, key=lambda c: order.get(c.sub_target, 10**6)):
         name = c.sub_target
@@ -451,6 +541,15 @@ def plan_r2(plan: Plan, hit: Hit, rows: list[Change], params,
             why = "is not a parameter of the old signature the tool read"
         if why is None and p is not None and p.kind == "positional_only":
             why = "is positional-only in the old version: no name to pass"
+        # from here the row is one 0.1.0 pinned; §41's conditions follow
+        if why is None and not required and same_value(old, new_text):
+            held.append(name)
+            equal.append(f"{name} ({_short(old)} -> {_short(new_text)})")
+            continue
+        if why is None:
+            why = why_not_chosen(old)
+            if why is not None and not required:
+                held.append(name)
         if why is not None:
             if required:
                 # the call will not run on the new version whatever else
@@ -462,6 +561,13 @@ def plan_r2(plan: Plan, hit: Hit, rows: list[Change], params,
                 not_pinned.append((name, f"old default {_short(old)} {why}; "
                                          f"{now}"))
             continue
+        if not required:
+            why_new = why_new_blocks(new_text)
+            if why_new is not None:
+                held.append(name)
+                not_pinned.append((name, f"old default {_short(old)}; "
+                                         f"{now}, {why_new}"))
+                continue
         candidates.append((name, old, now))
 
     flags = sorted(flags + found)
@@ -473,21 +579,24 @@ def plan_r2(plan: Plan, hit: Hit, rows: list[Change], params,
                        if not_pinned else "")
     spelling_text = ("changed only in spelling: " + ", ".join(spelling)
                      if spelling else "")
+    equal_text = ("equal in value: " + ", ".join(equal) if equal else "")
     passed_text = ("already passed: " + ", ".join(sorted(passed))
                    if passed else "")
+    # the rows 0.1.0 would pin: the candidates and the rows §41 holds
+    would_pin = [n for n, _, _ in candidates] + held
 
     if hit.star_args:
         return _flag(rule, "the call unpacks `*` or `**`: it may already "
-                           "pass " + (_listed(n for n, _, _ in candidates)
-                                      if candidates else "the parameter(s)"),
+                           "pass " + (_listed(would_pin)
+                                      if would_pin else "the parameter(s)"),
                      flags), found
     if overflow:
         return _flag(rule, overflow, flags), found
-    if params is None and (candidates or unread):
+    if params is None and (would_pin or unread):
         return _flag(rule, "the old signature could not be read"
                            + (f": {why_unread}" if why_unread else ""),
                      flags), found
-    if candidates:
+    if would_pin:
         wrong = sorted(by_position & set(hit.keywords))
         if wrong:
             return _flag(rule, f"{wrong[0]} is passed by position and by "
@@ -499,20 +608,31 @@ def plan_r2(plan: Plan, hit: Hit, rows: list[Change], params,
         if not_pinned:
             # rows only the user can set: said, with their values
             rule.action = LEFT
-            rule.reason = tail([not_pinned_text, passed_text, spelling_text])
+            rule.reason = tail([not_pinned_text, passed_text, spelling_text,
+                                equal_text])
             return rule, found
-        return _nothing(rule, tail([passed_text, spelling_text])
+        return _nothing(rule, tail([passed_text, spelling_text, equal_text])
                         or "nothing to pin", flags), found
 
     plan.pins = tuple(f"{n}={old}" for n, old, _ in candidates)
     pinned_text = ", ".join(f"{n}={_short(old)} ({now})"
                             for n, old, now in candidates)
+    if not_pinned:
+        # §41: a partial pin is never made. Every changed default the
+        # call leaves unpassed is said, with its old and new value, and
+        # the pins stay in the plan, so the call is printed as it would
+        # be with them. This comes before the function's flags, which
+        # 0.1.0 printed alone: under a flag too, the pin would be partial.
+        return _flag(rule, tail(["not every changed default can be pinned, "
+                                 "so none is",
+                                 "not pinned: " + not_pinned_text,
+                                 "could be pinned: " + pinned_text,
+                                 passed_text, spelling_text, equal_text]),
+                     flags), found
     if flags:
         return _flag(rule, "", flags), found
     rule.action = REWRITE
-    rule.reason = tail([pinned_text,
-                        "not pinned: " + not_pinned_text if not_pinned else "",
-                        passed_text, spelling_text])
+    rule.reason = tail([pinned_text, passed_text, spelling_text, equal_text])
     return rule, found
 
 
@@ -753,14 +873,16 @@ class _Rewriter(cst.CSTTransformer):
                 else (lambda n: ""))
         do1, do2 = plan.r1.action == REWRITE, plan.r2.action == REWRITE
         actual = _edit(updated, plan, do1, do2)
-        # a withheld rule keeps its edit only under the function's flags,
-        # which withhold both rules, so each would-be is that rule's edit
-        # alone
+        # a withheld rule's would-be is the call with its own edit, on
+        # top of the other rule's where that one rewrites: under the
+        # function's flags both are withheld and each prints its edit
+        # alone; a partial pin (§41) withholds R2 alone, and its would-be
+        # carries R1's names where R1 rewrites the call
         self.seen[key] = {
             "actual": code(actual),
-            "r1": (code(_edit(updated, plan, True, False))
+            "r1": (code(_edit(updated, plan, True, do2))
                    if plan.r1.action == FLAG and plan.names else None),
-            "r2": (code(_edit(updated, plan, False, True))
+            "r2": (code(_edit(updated, plan, do1, True))
                    if plan.r2.action == FLAG and plan.pins else None),
         }
         return actual
