@@ -4198,7 +4198,7 @@ The API picks its model once, when it starts (`resolve_model`,
 api/config.py on main: MODEL_VERSION if set, else the newest
 trained_at), and reads that model's scores on every request.
 `lambdarank-label_alias` has been the newest row since 12 Sep. The API
-that picks a model went up on 18 Sep (4265517), and every start since,
+that picks a model went up on 18 Sep (6d4d122), and every start since,
 each deploy and each wake from the free tier's sleep (F29), resolves to
 it unless MODEL_VERSION pins another. So each load's scores were live
 the moment it committed: the new scores, and from the first 1 Oct load
@@ -5767,7 +5767,7 @@ counted a duplicate key twice; each is fixed above and tested.
 dataset made for it (dbint's synthetic changes.csv with griffe-shaped
 explanations and 71 rows added: 51 version strings, 11 metadata strings
 and 9 that look like them and stay; 7 of the 62 are all that 6 new
-releases have): migrations 001 to 006, the old loader (5811d22), which
+releases have): migrations 001 to 006, the old loader (3b9c469), which
 wrote 486 releases, 60 of them `analysed` with 0 changes, and 7,874
 rows; then by hand what Neon has and the files do not: a
 `breakrank-fixture` release with a version string among its rows, two
