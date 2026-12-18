@@ -11446,3 +11446,398 @@ actions/checkout@v4 and actions/setup-python@v5 target Node.js 20 and
 are being run on Node.js 24, and run #42's page a notice that
 ubuntu-latest moves to Ubuntu 26 from 19 Oct 2026. Neither stops a
 run. The workflow is the API side's.
+
+## 41. R2 made stricter (11 Dec)
+
+§38.18 read 200 of the 643 calls the fixer rewrote on the ten sample
+packages. R2 had pinned 199 of them: correct 6, no-op 163, unsafe 19,
+wrong 11. The project write-up names a stricter R2 as further work, with
+three checks (no pin where the new default is a marker object, no pin of
+an old default of None, no partial pin), and says that the 443 rewritten
+calls nobody read can measure the changed rule. This section is that
+work, begun on 11 Dec, after the review of 9 Dec. On 11 Dec main stands
+at c195cba and carries no tag for the fixer. The files of this section
+are meant to go in after the code of 0.1.0 is tagged, so that the counts
+of §38.18 keep a commit to stand on; until then the freeze of 13 Nov
+(§38.10) holds and nothing here is committed.
+
+### 41.1 What the 30 unsafe and wrong calls carry
+
+Read off the rule line of each of the 199 calls in docs/eval/verdicts.csv
+(the pins with their old and new value, and what the line says was not
+pinned). A call is counted under every mark it carries.
+
+```
+mark on the rule line                              correct  no-op  unsafe  wrong
+an old default of None is pinned                         3     89      19      8
+the new default is not a plain value (old not None)      0     73       4      0
+the new default is the string 'deprecated'               0     11       0      2
+"not pinned" beside the pins (a partial pin)             1     13       3      0
+the old default is the string 'default'                  0      0       0      1
+old and new equal in value (0 -> False)                  0      2       0      0
+none of these                                            3     33       0      0
+```
+
+Every unsafe and every wrong call carries a mark; so do 3 of the 6
+correct ones (#85, redis 8.0's timeouts, a partial pin of None; and the
+two tqdm 4.68.0 calls that pin `ascii=None`). No mark tells a correct pin
+from a no-op: whether a call needs its old default depends on what the
+library does with it at that line, which the rows do not show. So a
+stricter rule can take the harm out, and cannot make the pins that remain
+needed ones.
+
+### 41.2 The rule, fixed before the code (11 Dec, 01:10)
+
+R2 pins `name=<old default>` only when all of this holds. The rule is
+given as the code has it: `...` in conditions 1 and 2 was added after
+01:10 and before the code (§41.9).
+
+1. The old default is a plain literal, as in 0.1.0, and is a value the
+   call can be said to have relied on: not None, not `...`, and not one of
+   the strings 'default', 'deprecated', 'warn'. None and `...` say that
+   the library decides; stated in the call, they may mean something else
+   to the new version (redis's `driver_info=None`) or be refused by it
+   (mcp's `version=None`).
+2. The new default is a plain literal too. None counts. A name does not
+   (`lib.no_default`, `SENTINEL`, `_NoValue`, a named constant), since
+   what the parameter now means cannot be read from it, and a default
+   that becomes a sentinel is usually a parameter on its way out (§38.18,
+   the 116 warnings). `...` does not, nor a string containing "deprecat".
+3. Old and new differ in value: 0 -> False and 5 -> 5.0 are listed as
+   equal in value and not pinned.
+4. Every changed default the call leaves unpassed can be pinned under 1
+   to 3. If one cannot, none is pinned: the call is withheld, each
+   parameter is said with its old and new value and its reason, the pins
+   that could be made are named, and the call is printed as it would be
+   with them. A partial pin gave #116 to #118 a call that neither version
+   of redis had.
+
+A call whose changed defaults can none of them be pinned is "left to
+you", as 0.1.0 already did for redis's `retry`. A parameter made required
+whose old default was None is a flag, as an unpinnable one was: the call
+will not run on the new version and the tool cannot say what to pass.
+
+The rule only takes pins away: every pin it makes, 0.1.0 made. And a
+call 0.1.0 withheld, left to the user or found needing nothing keeps
+that outcome, because a row the rule stops pinning still counts as a pin
+wherever the question is whether the call can be read at all (the old
+signature unread, an unpacking, a call already wrong). One edit of R1's
+can go with the pins: a flag withholds both rules, as in 0.1.0, so a
+call that leaves a parameter made required from None unpassed loses
+R1's edit as well. The 86 runs held no such call: no report of either
+version carries a pin or a flag for a parameter made required, and R1's
+counts are 0.1.0's (§41.6).
+
+Three choices in it, each taken on a ground said here.
+(a) A new default of None still allows the pin. Of the 36 calls of the
+200 that the rule still pins, 32 pin against a new default of None:
+correct 3, no-op 29, none unsafe or wrong; two add a warning (networkx's
+`link`). Holding these too would leave 4 pins of the 200 (scikit-learn's
+`ensemble=True` and pyarrow's `pre_buffer=False`, two calls each), none
+of them correct.
+(b) The old defaults 'default', 'deprecated' and 'warn' rest on one call
+of the 200 (#68, scikit-learn's `response_method='default'`, refused by
+1.8). The bundle bears 'warn' out: 12 of its rows, all scikit-learn's,
+change a default from 'warn' to a real value (to 100, 'auto', 1,
+'from_dtype', 'averaged_inverted_cdf'). Where the values a parameter
+allows were read in the source, the release that makes the change no
+longer lists 'warn' (NMF's `n_components` and `categorical_features` in
+1.6.0, smacof's `n_init` and KBinsDiscretizer's `quantile_method` in
+1.9.0), so a pin of it would be refused there; the MDS class of 1.9.0
+still lists it, hidden. 'deprecated' as an OLD default has no row of the
+bundle and no call of the 200 behind it; it is held because it is the
+same kind of word.
+(c) 'warn' as a NEW default does not hold the pin. The bundle has three
+such rows with a real old value, all scikit-learn's (`n_init` 4 and 8 in
+1.7.0, HDBSCAN's `copy=False` in 1.8.0). Read in the source of 1.7.0
+and 1.8.0: left out, the parameter keeps its old value and a
+FutureWarning says the default will change; stated, that warning is not
+given.
+
+### 41.3 The whole bundle under the rule
+
+The bundle (21,452 changes, 351 packages) holds 912
+PARAMETER_CHANGED_DEFAULT rows, and all carry both values. 311 could not
+be pinned by 0.1.0 either (the old default not a plain literal on 282, a
+mutable container on 29). Of the 601 that 0.1.0 pinned, the rule keeps
+275 (the new default None on 162, a literal on 113) and holds 326: an
+old default of None 211, a new default that is not a plain value 65, a
+new default of 'deprecated' 26, an old placeholder string 13 ('warn' 12,
+'default' 1), equal in value 7 (0 -> False 3, 0 -> 0.0 2, 0.0 -> 0 1,
+5 -> 5.0 1), and `...` on 4 (old on 3, new on 1). Of the 275, 136 are
+sglang's. Counted on 11 Dec at 01:15 before the code, and again with the
+code's own functions after it: the same numbers.
+
+### 41.4 Expected, written before the code (11 Dec, 01:10 and 01:12)
+
+On the 200 read calls, from their rule lines. Still pinned by R2: 36,
+correct 3 (#90, #92, #93, tqdm 4.68.2's `ascii=False`), no-op 33, unsafe
+0, wrong 0; two of the 36 add a warning. No longer pinned: 163, correct
+3, no-op 130, unsafe 19, wrong 11. The kinds kept: asyncpg's
+`direct_tls=False` (9), typing-extensions' `closed=False` (9),
+scikit-learn's `max_samples=1.0` (4) and `ensemble=True` (2), tqdm's
+`ascii=False` (4), pandas's `engine='python'` (2) and `obj='Index'` (2),
+pyarrow's `pre_buffer=False` (2), networkx's `link='links'` (2).
+
+On the 86 runs of 26 Nov, from the rule lines of their reports, with the
+harness's own parser: 643 calls rewritten, 356 withheld, 3 left to the
+user, 315 needing nothing under 0.1.0, as §38.18 has them; under the
+rule, 105 rewritten (R2 104, and the one R1 call), 366 withheld, 523
+left to the user, 323 needing nothing; R2's footer 104 pinned, 354
+withheld, 523 left to you, 46 need nothing, and R1's unchanged (1, 13,
+524). Of the 643: 104 still pinned, 520 left to the user, 10 withheld as
+a partial pin, 8 needing nothing (equal in value), and the R1 call. Of
+the 200 read calls 37 stay rewritten, of the 443 unread 68, and all 68
+lie in groups (package, upgrade, function, pins) that the 200 hold.
+
+These are not evidence for the rule: it was shaped on the 200. They say
+what the code must do if it does what the rule says.
+
+### 41.5 The code and its tests (11 Dec)
+
+`fixer/rewrite.py`: three functions, `why_not_chosen` (condition 1),
+`why_new_blocks` (condition 2) and `same_value` (condition 3); `plan_r2`
+applies them after 0.1.0's own tests of a row, keeps the rows they hold
+apart (`held`) so that they still count as pins where 0.1.0 withheld,
+and withholds a partial pin with "not every changed default can be
+pinned, so none is; not pinned: ...; could be pinned: ...", before the
+function's flags, which 0.1.0 printed alone. `plain` and `cosmetic` keep
+their meaning, since scripts/eval_sample.py chose the sample with them.
+A withheld rule's would-be now carries the other rule's edit where that
+one rewrites, so R2's would-be beside an R1 that rewrites shows the call
+as R1 leaves it, with the pins. Nothing else in the package changed but
+the version, 0.2.0 (`fixer/__init__.py`): the report's format, the exit
+codes and the diff are 0.1.0's, so the pull-request action, which reads
+the exit code and the diff file alone, needs no change. Six files change
+in all: fixer/rewrite.py, fixer/__init__.py, scripts/test_fixer_rewrite.py,
+scripts/test_eval_run.py, scripts/fixtures/rewrite_app/defaults.py and
+scripts/fixtures/site/alphalib/opts.py.
+
+`scripts/test_fixer_rewrite.py`: the expected decision of every call of
+the fixture was written into the file before the code ran on it, for the
+21 calls of defaults.py that were there and for 12 new ones on two new
+functions of the pretend package, `render` (two defaults that can be
+pinned and one equal in value) and `probe` (one that can be pinned and
+four that cannot, each for its own reason), with eight rows of the
+file's own (`strict_changes`). cases.py's decisions are 0.1.0's to the
+letter. The first run gave 65 checks of 65; two were added after it, each
+written before it ran and each passing at once: a parameter made required
+(pinned from False, a flag from None) and a partial pin beside an R1 that
+rewrites. 67 checks when the runs of §41.6 were made, where 0.1.0's file
+had 53; three more came after them (below), 70 in all.
+
+`scripts/test_eval_run.py` runs the tool on the same fixture with the
+forty-five rows of test_fixer_locate.py, so its three counts follow from
+the decisions above for cases.py and for the 21 calls of defaults.py
+that were there: R2 13 pinned, 20 withheld, 5 left to you, 3 need
+nothing, and the calls 19 rewritten, 23 withheld, 4 left to you, 2
+needing nothing, with 50 hits as before. The first run gave these, and
+the file now states them (it had 26, 10, 2, 3 and 32, 13, 1, 2). The
+other tests are untouched and pass: test_fixer_locate 75,
+test_fixer_bundle 50, test_eval_sample 30, test_eval_sheet 9,
+test_eval_verdicts 11, test_no_execution 7.
+
+**Guards broken on purpose (11 Dec, 02:23 to 02:30, after the runs of
+§41.6).** The new conditions were changed one at a time, 37 changes in
+all (a word dropped from the placeholders, a condition switched off, a
+held row no longer counted as a pin 0.1.0 made, a part of a reason
+dropped), and scripts/test_fixer_rewrite.py and scripts/test_eval_run.py
+were run on each. 30 were caught by a check, 2 stopped the run with an
+error, and 5 went unnoticed. Four of the five showed a missing check.
+Three checks were added to case_edges, each written before it ran and
+each passing at once: a row equal in value still counts as a pin 0.1.0
+made (an unpacking names it, an unread signature withholds the call that
+leaves only it, and the left-to-you reason says it); a call already
+wrong is still withheld when every row it leaves is one the rule holds;
+a parameter made required from None is flagged under an unpacking. With
+them 34 are caught and 2 stop the run. The one left makes no difference
+to any input: R1's would-be asks whether R2 rewrites, but R1 is withheld
+with an edit only under a flag, and a flag withholds R2 too.
+fixer/rewrite.py was not touched after the runs; only the test file was.
+All eight test scripts pass on a fresh copy of main with the six files
+moved in, under Python 3.13.18, 3.12.3 and 3.11.18.
+[13 Dec: the eight run on macOS under Python 3.12.16 (.venv), at commit
+c195cba (main) with the seven files of §41 in the working tree, not
+committed.
+Lines starting "ok": test_fixer_rewrite 70, test_fixer_locate 75,
+test_fixer_bundle 50, test_eval_run 28, test_eval_sample 30,
+test_eval_sheet 9, test_eval_verdicts 11, test_no_execution 7; each
+exits 0 and ends with "All checks passed".]
+
+### 41.6 The 86 runs made again with the rule (11 Dec, 01:28 to 02:07)
+
+On a Linux machine, from a copy of main at c195cba with the six files
+of §41.5 changed and nothing committed. The trees and the old and new
+versions are those of the run of 26 Nov (§38.18), in place: only the
+harness's stages run and count were made, into data/eval_strict beside
+data/eval, so the reports of 26 Nov stand as they were. The tool at
+0.2.0; griffe 2.4.1, libcst 1.9.0, packaging 26.4, Python 3.13.18, as on
+26 Nov. 86 runs, 78 ending with hits and 8 with none, each with the exit
+code it had on 26 Nov; none stopped, none timed out; 39.5 minutes.
+
+The counts: 13,253 hits, 7,947 of them unverified, and no run differs
+from 26 Nov in files read, lines or hits. Calls: 105 rewritten, 366
+withheld, 523 left to the user, 323 needing nothing. Footers: R1 1
+rewritten, 13 withheld, 524 need nothing; R2 104 pinned, 354 withheld,
+523 left to you, 46 need nothing. Each is the number of §41.4, and each
+of the 86 runs gave the four counts expected of it.
+
+Call by call against 0.1.0's reports:
+
+```
+0.1.0            0.2.0             calls
+rewritten        rewritten           105
+rewritten        left to you         520
+rewritten        withheld             10   (a partial pin)
+rewritten        needs nothing         8   (equal in value)
+withheld         withheld            356
+left to you      left to you           3
+needs nothing    needs nothing       315
+```
+
+No call that 0.1.0 did not rewrite changed its outcome. By sample
+package the 105: sentry-sdk 51, statsmodels 18, langchain-community 11,
+dask 9, litellm 7, imbalanced-learn 6, wandb 2, mlflow 1 (R1's call),
+prefect and snowflake-snowpark-python none. By changed package: asyncpg
+35, pandas 25, typing-extensions 23, scikit-learn 9 (R1's call among
+them), tqdm 9, networkx 2, pyarrow 2.
+
+The 200 read calls, by what 0.2.0 does with them and what the two
+readers found (§38.18):
+
+```
+0.2.0                    read  correct  no-op  unsafe  wrong
+still rewritten            37        3     34       0      0
+withheld, a partial pin     8        1      4       3      0
+left to you               153        2    124      16     11
+needs nothing               2        0      2       0      0
+```
+
+The three correct calls still rewritten are #90, #92 and #93; the R1
+call #106 is one of the 34. Three of the 37 add a warning under the new
+version (#106 and networkx's two), where 116 of the 200 did. The 30
+withheld calls that were read are withheld still.
+
+### 41.7 What this shows, and what it does not
+
+It shows that the code does what the rule says: every count was written
+before the code and came out as written. It shows that on these 86 runs
+the rule takes away every pin the readers found unsafe or wrong, 538 of
+the 643 rewrites in all, and half of the six they found correct.
+
+It does not show how the rule does on code it was not shaped on. The
+rule was written from the 200 read calls, so its count on them is no
+measurement. And of the 443 calls nobody read, the 68 it still rewrites
+are all of six kinds the 200 already hold (asyncpg's `direct_tls=False`
+26, pandas's `obj='Index'` 14 and `engine='python'` 7, typing-extensions'
+`closed=False` 14, tqdm's `ascii=False` 5, scikit-learn's
+`max_samples=1.0` 2): reading them can show whether the place of a call
+changes the verdict for a kind already read, and nothing about changes
+of other libraries. That needs other upgrades or other sample packages
+(data/eval_sample.csv holds five reserves, ranks 12 to 16 of §38.16's
+list), and is not claimed here.
+
+Nor does the rule make the pins that remain needed ones: 34 of the 37
+were read as no-ops. What it keeps is §38.4's claim in a narrower place:
+the call states a value it relied on, where that value is a real one and
+the whole call can state it.
+
+### 41.8 The pass mark for the unread calls, and the draw
+
+Written at 01:10 on 11 Dec, before any of these calls was looked at and
+before the code. The set: the calls the rule still rewrites among the
+443 not drawn on 28 Oct; all of them if 60 or fewer, else 60 drawn by
+`random.Random(20261211)` with the harness's allocation. The verdicts
+and the criterion of 19 Nov, the two readers splitting the sheet by
+number. PASS: of n read, at most n // 20 unsafe or wrong (60 read: at
+most 3); fewer than 20, counts and no claim. A pass keeps the pins in
+the default diff; a fail makes them a choice the user asks for.
+
+The draw (02:07): 60 of the 68, allocated: dask/pandas 6 of 7,
+imbalanced-learn/scikit-learn 2 of 2, langchain-community/tqdm 5 of 5,
+litellm/typing-extensions 3 of 3, sentry-sdk/asyncpg 22 of 26,
+sentry-sdk/typing-extensions 10 of 11, statsmodels/pandas 12 of 14. The
+sheet is data/eval_strict/sheet.csv (60 calls, both signatures read on
+all), its verdict column empty. None has been read on 11 Dec.
+
+### 41.9 Known, and left as it is
+
+- The review's demo project (two `Redis(...)` calls against redis 7.4.1
+  -> 8.0.0) was rewritten on both calls by 0.1.0 and is rewritten on
+  neither by 0.2.0: both are withheld as partial pins, with protocol=2 as
+  the pin that could be made. `--apply` writes nothing there.
+- "Left to you" was 3 calls of the 86 runs and is now 523. Each is true
+  (a changed default the tool does not pin, with both values), and on
+  the 200 most were read as no-ops: the tool's report now asks for a
+  look where 0.1.0 proposed a needless edit. One line per function in
+  place of one per call would serve better, and is not done here.
+- A default whose type changes between two literals is still pinned: 15
+  rows of the bundle. Twelve go from a bool, a number or a tuple to a
+  string or another container (scikit-learn's `ensemble` True -> 'auto'
+  is one, met in the runs and read as a no-op on two calls). Three go
+  from a str to bytes ('' -> b'' in pynacl 1.5.0 and execnet 2.0.0, '.'
+  -> b'.' in itsdangerous 2.0.0), where the new version may refuse the
+  old value; none of those three packages is among the 24 the runs met.
+- A new default of None can be a parameter on its way out too:
+  networkx's `link='links'` pin adds a warning in 3.4 (2 of the 37).
+- `...` counts as None does for an old default and as a name does for a
+  new one. This was added to the rule of 01:10 before the code. The
+  bundle holds five rows with it (pyzmq's three, where it is the old
+  default; matplotlib's and psycopg's, where it is the new one) and the
+  86 runs met none: the expectation of §41.4, made without it, came out
+  run by run.
+- A parameter made required from None is not named among what an
+  unpacking "may already pass" (0.1.0, which pinned it, named it there).
+  The call is withheld either way and the flag names the parameter; a
+  check now states this, so that a change to it is a decision.
+- scripts/eval_sample.py still counts a row as R2's by 0.1.0's `plain`
+  and `cosmetic`, since the sample of §38.16 was chosen so; a new sample
+  should count by the rule of this section.
+- The README still describes 0.1.0: its status line names that version,
+  and its limitation on the fixer gives §38.18's counts for 0.1.0's
+  rewrites. It is left until the branch of the pull-request action,
+  which changes the README too, is merged.
+
+### 41.10 Carried over to the rewritten history (14 Dec)
+
+On 14 Dec the repository's history was rewritten: 191 of main's 199
+commits got a new id, and the files at every commit stayed as they were.
+The ids in this section are the new ones: the commit this section was
+written against was 11b11cd and is c195cba, with the same files. The
+pull-request action was merged on 13 Dec, and on 14 Dec v0.1.0 was tagged
+at 7cbd90a, so the freeze named at the top of this section has ended and
+the files of this section can go in.
+
+Between c195cba and 7cbd90a main changed two of the six files of §41.5,
+in docstrings only: one line of fixer/rewrite.py and two of
+scripts/test_fixer_rewrite.py. The files that go in carry those lines.
+Once docstrings and comments are set aside, the syntax tree of each of
+the six is the one of 11 Dec; fixer/rewrite.py is therefore the code the
+86 runs of §41.6 were made with, and the runs were not made again. All
+eight test scripts pass on 7cbd90a with the six files in, under Python
+3.13.18, 3.12.3 and 3.11.18 on Linux: 75, 70, 28, 50, 30, 9, 11 and 7
+checks.
+
+The README was rewritten on 14 Dec and still describes 0.1.0: its results
+table and its limitation on the fixer give §38.18's counts. The outputs
+of §41.6 (data/eval_strict) are not in the repository.
+
+### 41.11 Kept as written, and the pull request (18 Dec)
+
+On 18 Dec, at about 01:00, the author kept the three choices of §41.2
+and the pass mark of §41.8 as they were written on 11 Dec. None of the
+60 drawn calls had been read by then, so the mark could still have been
+changed, and it was not.
+
+The six files of §41.5 and this section go in through one pull request,
+before the 60 are read. Their reading follows it and is recorded here
+when it is done. The pull request leaves the README and docs/design.md
+as they are: their figures for the fixer are those of v0.1.0, the
+version the README's install lines name, and they change with the next
+tag.
+
+On 17 Dec the eight test scripts were run on macOS under Python 3.12.16
+(.venv), in a fresh clone at 7cbd90a with the seven files in and not
+committed: 70 (rewrite), 75 (locate), 50 (bundle), 28 (eval_run), 30
+(sample), 9 (sheet), 11 (verdicts) and 7 (no_execution) ok lines; each
+exits 0 and ends with "All checks passed".

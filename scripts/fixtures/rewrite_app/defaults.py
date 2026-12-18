@@ -1,6 +1,6 @@
-"""R2's cases (NOTES §38.15), one call per line against alphalib.opts: the
-expected pin of each, or the reason it is withheld, is written in
-scripts/test_fixer_rewrite.py before the code ran."""
+"""R2's cases (NOTES §38.15; §41's from line 41), one call per line against
+alphalib.opts: the expected pin of each, or the reason it is withheld, is
+written in scripts/test_fixer_rewrite.py before the code ran."""
 import alphalib.opts
 from alphalib.opts import Session, emit, fetch, shape, ship, wrap
 
@@ -38,3 +38,28 @@ v = fetch(
 
     retries=1,
 )
+w = alphalib.opts.render("t")
+wa = alphalib.opts.render("t", 100)
+wb = alphalib.opts.render("t", 1, None)
+wc = alphalib.opts.render(
+    "t",
+    depth=1,
+)
+wd = alphalib.opts.render(
+    "t",  # the text
+    depth=1,
+)
+we = alphalib.opts.render(
+    "t",
+    depth=1,  # one deep
+)
+wf = alphalib.opts.render(
+    "t",
+
+    depth=1,
+)
+wg = alphalib.opts.probe(1)
+wh = alphalib.opts.probe(1, 'x', 'x', 1, 'x')
+wi = alphalib.opts.probe(1, level=3)
+wj = alphalib.opts.probe(1, **kw)
+wk = alphalib.opts.render()

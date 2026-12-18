@@ -13,4 +13,4 @@ and never guesses a replacement. Week 2 of the plan is the bundle and
 locate; the rules R1 and R2 follow (§38.4).
 """
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"

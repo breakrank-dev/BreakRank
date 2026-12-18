@@ -11,7 +11,9 @@ is scripts/fixtures/rewrite_app/: cases.py, one call per line for R1
 line for R2 (NOTES §38.15), against the pretend package alphalib 1.0.0
 (scripts/fixtures/site/) with the forty-five changes of
 scripts/test_fixer_locate.py (its twelve, the code review's three, seven for
-R1's cases, twenty-three for R2's and the code review of R2). Client.__init__(self, host, port=6379,
+R1's cases, twenty-three for R2's and the code review of R2) and eight of this
+file's own for the stricter R2 of NOTES §41 (`strict_changes`, on render
+and probe). Client.__init__(self, host, port=6379,
 db=0, retries=3) has port and db MOVED and retries re-defaulted 3 -> 5;
 Base.send(self, payload, timeout=10) has timeout made keyword-only;
 helper(a, b, /, c, *, d=1) has b MOVED, a positional-only parameter, and
@@ -34,10 +36,37 @@ emit(items, sep=",") has items MOVED and a row on sep whose message
 carries no values; wrap(x, y=2, /, z=3) has y, positional-only, made
 required, z -> 4 and z MOVED.
 
+NOTES §41 (11 Dec): R2 made stricter after the reading of §38.18. A pin
+is made only of a value the call relied on (not None, not `...`, not
+'default', 'deprecated' or 'warn'), only where the new default is a plain
+literal too (None counts; a name does not, nor a string that says
+"deprecated"), only where the two differ in value, and only where every
+changed default the call leaves unpassed can be pinned so: a partial pin
+is never made, and the call is withheld with each reason and the call as
+it would be. In alphalib.opts: render(text, width=80, wrap=True, depth=0)
+has width -> 100, wrap -> None and depth -> False; probe(x, style='plain',
+engine='c', trim=..., mark='warn', level=1) has style -> 'deprecated',
+engine -> FAST, trim -> None, mark -> 'auto' and level -> 2. Of the rows
+above, fetch's timeout (None -> DEFAULT_TIMEOUT) and pool (None -> Pool()),
+Session's keepalive (None -> True) and get's default (None -> SENTINEL)
+are no longer pinned, so no call that leaves one of them unpassed is
+pinned at all. A call 0.1.0 withheld, left to the user or found needing
+nothing has the same outcome as before, and cases.py's decisions are
+0.1.0's to the letter. A parameter made required is still pinned from an
+old default that is a value, and is a flag where the old default was None
+(case_edges): the call will not run on the new version, and the tool
+cannot say what to pass. Three more checks of case_edges were added after
+the new conditions were broken on purpose, one at a time (NOTES §41.5): a
+row equal in value still counts as a pin 0.1.0 made, a call already wrong
+is still withheld when every row it leaves is one the rule holds, and a
+parameter made required from None is flagged under an unpacking without
+being named among what the unpacking may pass.
+
 Expected, written BEFORE the code ran. One decision per call, from both
 rules; "would be" is the call as the diff will have it, and a withheld
-rule's would-be its own edit (a rule keeps its edit when withheld only
-under the function's flags, which withhold both rules).
+rule's would-be its own edit (a rule keeps its edit when withheld under
+the function's flags, which withhold both rules, and R2 keeps its pins
+when it is withheld as a partial pin, §41).
 
 cases.py (R1's lines; R2 meets Client.__init__'s retries and helper's d):
 
@@ -103,43 +132,53 @@ cases.py (R1's lines; R2 meets Client.__init__'s retries and helper's d):
   calls: 18 rewritten, 8 withheld (31 counts as withheld: R1 is), 1
   needs nothing; 18 source lines change (25 and 26 for one call).
 
-defaults.py (R2's lines, §38.15's table; no R1 row on these functions):
+defaults.py (R2's lines: §38.15's table as §41 changed it on 11 Dec,
+written before the stricter rule ran; the calls from line 41 are §41's, on
+render and probe, and are written `alphalib.opts.render(...)` in the file):
 
-   7  fetch("u")                        pinned timeout=None, retries=3,
-                                        verify=True, pool=None, tags=();
-                                        not pinned: limit (DEFAULT_LIMIT is
+   7  fetch("u")                        withheld, a partial pin: timeout and
+                                        pool not pinned (None is a
+                                        placeholder), limit (DEFAULT_LIMIT is
                                         not a plain value), hooks ([] is a
-                                        mutable container); mode
+                                        mutable container); could be pinned
+                                        retries=3, verify=True, tags=(),
+                                        which the would-be carries; mode
                                         changed only in spelling
-   8  fetch("u", 5, 9)                  verify=True, pool=None, tags=():
-                                        timeout, retries by position
+   8  fetch("u", 5, 9)                  the same; would-be verify=True,
+                                        tags=(): timeout, retries by position
    9  fetch("u", retries=1, verify=False, pool=None, timeout=1, tags=(1,))
                                         left to you: nothing to pin, limit
                                         and hooks listed with their values
-  10  fetch("u", **kw)                  withheld: unpacking
+  10  fetch("u", **kw)                  withheld: unpacking; the names it
+                                        may already pass are 0.1.0's five
   11  fetch(*args)                      withheld: unpacking
-  12  shape(1)                          c=2, now required, the old default
-                                        from the signature; b not pinned,
-                                        positional-only; d only in spelling
+  12  shape(1)                          withheld, a partial pin: b not
+                                        pinned, positional-only; could be
+                                        pinned c=2, now required, the old
+                                        default from the signature; d only
+                                        in spelling
   13  shape(1, 2, 3)                    nothing: b, c by position; d only in
                                         spelling
-  14  Session("h")                      protocol=2, keepalive=None
-                                        (keyword-only, signature order)
-  15  Session("h", 1, protocol=3)       keepalive=None
-  16  h.get("k")                        default=None, self offset
-  17  Session.get(h, "k")               default=None, no offset
+  14  Session("h")                      withheld, a partial pin: keepalive
+                                        (None) not pinned; could be pinned
+                                        protocol=2 (now None)
+  15  Session("h", 1, protocol=3)       left to you: keepalive
+  16  h.get("k")                        left to you: default (None) and
+                                        ghost; self offset
+  17  Session.get(h, "k")               left to you; no offset
   18  ship("p")                         withheld: dest added as required;
                                         would be ship("p", compress=False)
   19  alphalib.opts.fetch("u", timeout=2)
-                                        retries=3, verify=True, pool=None,
-                                        tags=()
+                                        withheld, a partial pin (limit,
+                                        hooks, pool); would-be retries=3,
+                                        verify=True, tags=()
   20  fetch("u", 1, 2, ..., 9)          withheld: 10 positional, 9 named,
                                         already wrong
-  21  fetch(                            one pin per line, the trailing
-        "u",                            comma last:
-        retries=1,                        "u", / retries=1, / timeout=None,
-      )                                   / verify=True, / pool=None, /
-                                          tags=(), / )
+  21  fetch(                            withheld, a partial pin; the
+        "u",                            would-be has one pin per line, the
+        retries=1,                      trailing comma last:
+      )                                   "u", / retries=1, / verify=True,
+                                          / tags=(), / )
   25  fetch(                            the same, and the comment on the
         "u",  # the url                 first line is not copied to the
         retries=1,                      new ones
@@ -159,28 +198,65 @@ defaults.py (R2's lines, §38.15's table; no R1 row on these functions):
                                         takes its parentheses:
                                         emit(items=(x for x in y)); R2 left
                                         to you: sep's row has no values
-  35  fetch()                           every pin, into an empty call
-  36  fetch(                            the blank line between arguments is
-        "u",                            not copied before each pin
-        (blank)
+  35  fetch()                           withheld, a partial pin; would be
+                                        fetch(retries=3, verify=True,
+                                        tags=())
+  36  fetch(                            withheld; the blank line between
+        "u",                            arguments is not copied before each
+        (blank)                         pin of the would-be
         retries=1,
       )
+  41  render("t")                       pinned width=80, wrap=True; depth
+                                        (0 -> False) equal in value
+  42  render("t", 100)                  wrap=True: width by position
+  43  render("t", 1, None)              nothing: width, wrap by position;
+                                        depth equal in value
+  44  render(                           pinned, one pin per line, the
+        "t",                            trailing comma last:
+        depth=1,                          "t", / depth=1, / width=80, /
+      )                                   wrap=True, / )
+  48  render(                           the same, and the comment on the
+        "t",  # the text                first line is not copied to the
+        depth=1,                        new ones
+      )
+  52  render(                           the comment on the LAST argument's
+        "t",                            comma stays on that argument; the
+        depth=1,  # one deep            pins follow it, one per line
+      )
+  56  render(                           the blank line between arguments is
+        "t",                            not copied before each pin
+        (blank)
+        depth=1,
+      )
+  61  probe(1)                          withheld, a partial pin: style (now
+                                        'deprecated'), engine (now FAST, not
+                                        a plain value), trim (was `...`) and
+                                        mark (was 'warn') not pinned; could
+                                        be pinned level=1
+  62  probe(1, 'x', 'x', 1, 'x')        pinned level=1: the four by position
+  63  probe(1, level=3)                 left to you: the four, with their
+                                        values
+  64  probe(1, **kw)                    withheld: unpacking; it may already
+                                        pass the four and level
+  65  render()                          every pin, into an empty call
   16, 17 also meet a row on `ghost`, a name Session.get does not have in
   the old version the tool reads: not pinned, said so.
 
-  13 pinned, 6 withheld, 2 left to you, 1 needs nothing, twenty-two
-  calls. The project: R1 16/9/4, R2 26 pinned, 10 withheld, 2 left to
-  you, 3 need nothing. Without the old version: R1 24 withheld, 1
-  nothing; R2 0 pinned, 37 withheld, 2 left to you, 1 need nothing (line 31's retries=9
-  by name), the unpacking and the all-named cases decided without the
-  signature and everything else "the old signature could not be read";
-  h.get("k") still resolves without the version (Session is imported by
-  its defining path and get is defined on it), where a.send needs the
-  MRO. Idempotence: both diffs applied to a copy, locate and the rules
-  run again: no rewrite, R1 0/9/20, R2 0 pinned, 10 withheld, 13 left to
-  you (the calls whose unpinnable rows remain), 18 need nothing, every
-  former pin "already passed", an empty diff. The diff
-  applies with `patch -p1`, also for a file whose last line has no
+  8 pinned (41, 42, 44, 48, 52, 56, 62, 65), 17 withheld, 6 left to you,
+  2 need nothing, thirty-three calls. The project: R1 16/9/4, R2 21
+  pinned, 22 withheld, 6 left to you, 4 need nothing; the calls 27
+  rewritten, 25 withheld, 5 left to you, 3 need nothing. Without the old
+  version: R1 24 withheld, 1 nothing; R2 0 pinned, 49 withheld, 2 left to
+  you, 1 need nothing (line 31's retries=9 by name), the unpacking and the
+  all-named cases decided without the signature and everything else "the
+  old signature could not be read", the rows §41 holds counting as pins
+  there, as in 0.1.0; h.get("k") still resolves without the version
+  (Session is imported by its defining path and get is defined on it),
+  where a.send needs the MRO. Idempotence: both diffs applied to a copy,
+  locate and the rules run again: no rewrite, R1 0/9/20, R2 0 pinned, 22
+  withheld, 6 left to you (the calls whose rows cannot be pinned remain),
+  25 need nothing, every former pin "already passed", an empty diff. The
+  diff applies with `patch -p1`, also for a file whose last line has no
   newline; a byte-order mark survives `--apply`; one call meeting two
   defining paths gets one decision from both their rows, from both rules.
 """
@@ -220,8 +296,35 @@ def check(name: str, got, want) -> None:
         failures.append(name)
 
 
+def strict_changes() -> list:
+    """Eight rows for the stricter R2 (NOTES §41), on two functions of
+    alphalib.opts that carry no other row. render: two defaults that can
+    be pinned and one that changes type and not value. probe: one that
+    can be pinned and four that cannot, each for its own reason."""
+    render, probe = "alphalib.opts.render", "alphalib.opts.probe"
+    return [
+        change(60, render, "PARAMETER_CHANGED_DEFAULT", "width", "",
+               "80", "100", score=0.5),
+        change(61, render, "PARAMETER_CHANGED_DEFAULT", "wrap", "",
+               "True", "None", score=0.5),
+        change(62, render, "PARAMETER_CHANGED_DEFAULT", "depth", "",
+               "0", "False", score=0.5),
+        change(63, probe, "PARAMETER_CHANGED_DEFAULT", "style", "",
+               "'plain'", "'deprecated'", score=0.5),
+        change(64, probe, "PARAMETER_CHANGED_DEFAULT", "engine", "",
+               "'c'", "FAST", score=0.5),
+        change(65, probe, "PARAMETER_CHANGED_DEFAULT", "trim", "",
+               "...", "None", score=0.5),
+        change(66, probe, "PARAMETER_CHANGED_DEFAULT", "mark", "",
+               "'warn'", "'auto'", score=0.5),
+        change(67, probe, "PARAMETER_CHANGED_DEFAULT", "level", "",
+               "1", "2", score=0.5),
+    ]
+
+
 def all_changes():
-    return changes() + extra_changes() + rewrite_changes() + r2_changes()
+    return (changes() + extra_changes() + rewrite_changes() + r2_changes()
+            + strict_changes())
 
 
 def decisions(plans):
@@ -281,50 +384,51 @@ EXPECTED = [
      'Client("h", port=1, retries=3)'),
     (C, 35, "rewrite", ("port",), "rewrite", ("retries=3",),
      'Client("h", port=1, retries=3)'),
-    (D, 7, "", (), "rewrite",
-     ("timeout=None", "retries=3", "verify=True", "pool=None", "tags=()"),
-     'fetch("u", timeout=None, retries=3, verify=True, pool=None, tags=())'),
-    (D, 8, "", (), "rewrite", ("verify=True", "pool=None", "tags=()"),
-     'fetch("u", 5, 9, verify=True, pool=None, tags=())'),
+    (D, 7, "", (), "flag", ("retries=3", "verify=True", "tags=()"), None),
+    (D, 8, "", (), "flag", ("verify=True", "tags=()"), None),
     (D, 9, "", (), "left", (), None),
     (D, 10, "", (), "flag", (), None),
     (D, 11, "", (), "flag", (), None),
-    (D, 12, "", (), "rewrite", ("c=2",), 'shape(1, c=2)'),
+    (D, 12, "", (), "flag", ("c=2",), None),
     (D, 13, "", (), "nothing", (), None),
-    (D, 14, "", (), "rewrite", ("protocol=2", "keepalive=None"),
-     'Session("h", protocol=2, keepalive=None)'),
-    (D, 15, "", (), "rewrite", ("keepalive=None",),
-     'Session("h", 1, protocol=3, keepalive=None)'),
-    (D, 16, "", (), "rewrite", ("default=None",), 'h.get("k", default=None)'),
-    (D, 17, "", (), "rewrite", ("default=None",),
-     'Session.get(h, "k", default=None)'),
+    (D, 14, "", (), "flag", ("protocol=2",), None),
+    (D, 15, "", (), "left", (), None),
+    (D, 16, "", (), "left", (), None),
+    (D, 17, "", (), "left", (), None),
     (D, 18, "", (), "flag", ("compress=False",), None),
-    (D, 19, "", (), "rewrite",
-     ("retries=3", "verify=True", "pool=None", "tags=()"),
-     'alphalib.opts.fetch("u", timeout=2, retries=3, verify=True, '
-     'pool=None, tags=())'),
+    (D, 19, "", (), "flag", ("retries=3", "verify=True", "tags=()"), None),
     (D, 20, "", (), "flag", (), None),
-    (D, 21, "", (), "rewrite",
-     ("timeout=None", "verify=True", "pool=None", "tags=()"),
-     'fetch(\n    "u",\n    retries=1,\n    timeout=None,\n    verify=True,'
-     '\n    pool=None,\n    tags=(),\n)'),
-    (D, 25, "", (), "rewrite",
-     ("timeout=None", "verify=True", "pool=None", "tags=()"),
-     'fetch(\n    "u",  # the url\n    retries=1,\n    timeout=None,\n'
-     '    verify=True,\n    pool=None,\n    tags=(),\n)'),
-    (D, 29, "", (), "rewrite",
-     ("timeout=None", "verify=True", "pool=None", "tags=()"),
-     'fetch(\n    "u",\n    retries=1,  # retry once\n    timeout=None,\n'
-     '    verify=True,\n    pool=None,\n    tags=(),\n)'),
+    (D, 21, "", (), "flag", ("verify=True", "tags=()"), None),
+    (D, 25, "", (), "flag", ("verify=True", "tags=()"), None),
+    (D, 29, "", (), "flag", ("verify=True", "tags=()"), None),
     (D, 33, "nothing", (), "flag", ("z=3",), None),
     (D, 34, "rewrite", ("items",), "left", (), 'emit(items=(x for x in y))'),
-    (D, 35, "", (), "rewrite",
-     ("timeout=None", "retries=3", "verify=True", "pool=None", "tags=()"),
-     'fetch(timeout=None, retries=3, verify=True, pool=None, tags=())'),
-    (D, 36, "", (), "rewrite",
-     ("timeout=None", "verify=True", "pool=None", "tags=()"),
-     'fetch(\n    "u",\n\n    retries=1,\n    timeout=None,\n'
-     '    verify=True,\n    pool=None,\n    tags=(),\n)'),
+    (D, 35, "", (), "flag", ("retries=3", "verify=True", "tags=()"), None),
+    (D, 36, "", (), "flag", ("verify=True", "tags=()"), None),
+    (D, 41, "", (), "rewrite", ("width=80", "wrap=True"),
+     'alphalib.opts.render("t", width=80, wrap=True)'),
+    (D, 42, "", (), "rewrite", ("wrap=True",),
+     'alphalib.opts.render("t", 100, wrap=True)'),
+    (D, 43, "", (), "nothing", (), None),
+    (D, 44, "", (), "rewrite", ("width=80", "wrap=True"),
+     'alphalib.opts.render(\n    "t",\n    depth=1,\n    width=80,\n'
+     '    wrap=True,\n)'),
+    (D, 48, "", (), "rewrite", ("width=80", "wrap=True"),
+     'alphalib.opts.render(\n    "t",  # the text\n    depth=1,\n'
+     '    width=80,\n    wrap=True,\n)'),
+    (D, 52, "", (), "rewrite", ("width=80", "wrap=True"),
+     'alphalib.opts.render(\n    "t",\n    depth=1,  # one deep\n'
+     '    width=80,\n    wrap=True,\n)'),
+    (D, 56, "", (), "rewrite", ("width=80", "wrap=True"),
+     'alphalib.opts.render(\n    "t",\n\n    depth=1,\n    width=80,\n'
+     '    wrap=True,\n)'),
+    (D, 61, "", (), "flag", ("level=1",), None),
+    (D, 62, "", (), "rewrite", ("level=1",),
+     "alphalib.opts.probe(1, 'x', 'x', 1, 'x', level=1)"),
+    (D, 63, "", (), "left", (), None),
+    (D, 64, "", (), "flag", (), None),
+    (D, 65, "", (), "rewrite", ("width=80", "wrap=True"),
+     'alphalib.opts.render(width=80, wrap=True)'),
 ]
 
 
@@ -374,6 +478,37 @@ def case_parsing() -> None:
                  ("1", "True"), ("None", "DEFAULT"), ("2", "None"),
                  ("()", "None"))),
           (True, True, False, False, False, False, False))
+    check("§41, equal in value whatever the type: 0 and False, 5 and 5.0, "
+          "1 and True; not 1 and 2, not a literal and a name, not 2 and "
+          "None",
+          tuple(rw.same_value(a, b) for a, b in
+                (("0", "False"), ("5", "5.0"), ("1", "True"), ("1", "2"),
+                 ("None", "SENTINEL"), ("2", "None"), ("()", "None"),
+                 ("0.0", "0"))),
+          (True, True, True, False, False, False, False, True))
+    check("§41, an old default that is no value the call relied on: None, "
+          "`...`, 'default', 'deprecated', 'warn' in any case; not a "
+          "number, a boolean, another string, an empty string, a tuple; a "
+          "name is `why_not_plain`'s to refuse, not this one's",
+          tuple(rw.why_not_chosen(v) for v in
+                ("None", "...", "'default'", '"deprecated"', "'WARN'", "3",
+                 "False", "'auto'", "''", "()", "DEFAULT_LIMIT")),
+          ("is a placeholder, not a value",) * 5 + (None,) * 6)
+    check("§41, a new default that keeps the old one from being pinned: a "
+          "name, a call, `...`, a string that says deprecated; not None, "
+          "not a number, not 'warn' or 'auto', not an empty list",
+          tuple(rw.why_new_blocks(v) for v in
+                ("lib.no_default", "SENTINEL", "Pool()", "...",
+                 "'deprecated'", '"Deprecated since 1.2"', "None", "5",
+                 "'warn'", "'auto'", "[]")),
+          ("which is not a plain value",) * 4
+          + ("which marks the parameter as deprecated",) * 2 + (None,) * 5)
+    check("0.1.0's two tests of a value keep their meaning (the "
+          "evaluation's sample was chosen with them): None and 'warn' are "
+          "plain, 0 -> False is not cosmetic",
+          (rw.plain("None"), rw.plain("'warn'"), rw.plain("..."),
+           rw.cosmetic("0", "False")),
+          (True, True, True, False))
     check("a call spanning lines prints on one line, its comments out and "
           "its line breaks folded",
           (rep.one_line('fetch(\n    "u",  # the url\n    tags=(),\n)'),
@@ -385,29 +520,40 @@ def case_plans():
     print("\n2. R1 AND R2 ON THE CASES, THE OLD VERSION READ")
     api = oldapi.OldApi(("alphalib",), SITE)
     located = loc.locate(PROJECT, all_changes(), api)
-    check("locate on the project: 50 hits on 48 lines in two files; "
-          "cases.py as in week 3 (29 on 27, two unverified), defaults.py 21 "
-          "on 21, h.get resolved through the Session instance",
+    check("locate on the project: 62 hits on 60 lines in two files; "
+          "cases.py as in week 3 (29 on 27, two unverified), defaults.py 33 "
+          "on 33 (§41's twelve from line 41), h.get resolved through the "
+          "Session instance",
           (len(located.hits), located.lines(), located.counts(),
            located.files_read,
            sorted(h.line for h in located.hits if h.file == DEFAULTS),
            sorted(h.line for h in located.hits
                   if h.confidence == "unverified")),
-          (50, 48, {"resolved": 48, "referenced": 0, "unverified": 2}, 2,
+          (62, 60, {"resolved": 60, "referenced": 0, "unverified": 2}, 2,
            [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25,
-            29, 33, 34, 35, 36],
+            29, 33, 34, 35, 36, 41, 42, 43, 44, 48, 52, 56, 61, 62, 63, 64,
+            65],
            [34, 36]))
     plans = rw.decide(located, all_changes(), api)
     diffs = rw.render(PROJECT, plans)
     check("every call's decision, names, pins and text as written above",
           decisions(plans), EXPECTED)
-    check("R1: 16 rewritten, 9 withheld, 4 need nothing; R2: 26 pinned, 10 "
-          "withheld, 2 left to you, 3 need nothing; the calls: 32 "
-          "rewritten, 13 withheld, 1 left to you, 2 need nothing",
+    check("R1: 16 rewritten, 9 withheld, 4 need nothing; R2: 21 pinned, 22 "
+          "withheld, 6 left to you, 4 need nothing; the calls: 27 "
+          "rewritten, 25 withheld, 5 left to you, 3 need nothing",
           (counts(plans, "r1"), counts(plans, "r2"),
            tuple(sum(1 for p in plans if p.action == a)
                  for a in ("rewrite", "flag", "left", "nothing"))),
-          ((16, 9, 0, 4), (26, 10, 2, 3), (32, 13, 1, 2)))
+          ((16, 9, 0, 4), (21, 22, 6, 4), (27, 25, 5, 3)))
+    check("cases.py's decisions are 0.1.0's: R2 meets twenty of its calls "
+          "and pins 13, withholds 5 and finds 2 needing nothing; "
+          "defaults.py: 8 pinned, 17 withheld, 6 left to you, 2 need "
+          "nothing",
+          tuple(tuple(sum(1 for p in plans if p.hit.file == f
+                          and p.r2.action == a)
+                      for a in ("rewrite", "flag", "left", "nothing"))
+                for f in (CASES, DEFAULTS)),
+          ((13, 5, 0, 2), (8, 17, 6, 2)))
     by_line = {(p.hit.file, p.hit.line): p for p in plans}
     c, d = (lambda n: by_line[(CASES, n)]), (lambda n: by_line[(DEFAULTS, n)])
     check("R1's reasons say why, as in week 3: already by name, not "
@@ -440,9 +586,10 @@ def case_plans():
            "in 2.0.0",
            "retries is passed by position and by keyword: the call is "
            "already wrong", True))
-    check("R2's reasons say why: the pins with their new values, what is "
-          "not pinned and why, what changed only in spelling, already "
-          "passed, unpacking, already wrong, the function's flag",
+    check("R2's reasons say why: the pins with their new values, a "
+          "partial pin withheld with what is not pinned and why and what "
+          "could be, what changed only in spelling, already passed, "
+          "unpacking, already wrong, the function's flag, left to you",
           (c(9).r2.reason, c(13).r2.reason, c(14).r2.reason,
            c(16).r2.reason, c(29).r2.reason, c(31).r2.reason,
            d(7).r2.reason, d(9).r2.reason, d(12).r2.reason,
@@ -457,18 +604,21 @@ def case_plans():
            "port is passed by position and by keyword: the call is already "
            "wrong",
            "already passed: retries",
-           "timeout=None (now DEFAULT_TIMEOUT), retries=3 (now 5), "
-           "verify=True (now False), pool=None (now Pool()), tags=() (now "
-           "None); not pinned: limit (old default DEFAULT_LIMIT is not a "
-           "plain value; now 20), hooks (old default [] is a mutable "
-           "container; now None); changed only in spelling: mode ('fast' -> "
-           '"fast")',
+           "not every changed default can be pinned, so none is; not "
+           "pinned: timeout (old default None is a placeholder, not a "
+           "value; now DEFAULT_TIMEOUT), limit (old default DEFAULT_LIMIT is "
+           "not a plain value; now 20), hooks (old default [] is a mutable "
+           "container; now None), pool (old default None is a placeholder, "
+           "not a value; now Pool()); could be pinned: retries=3 (now 5), "
+           "verify=True (now False), tags=() (now None); changed only in "
+           "spelling: mode ('fast' -> \"fast\")",
            "limit (old default DEFAULT_LIMIT is not a plain value; now 20), "
            "hooks (old default [] is a mutable container; now None); "
            "already passed: pool, retries, tags, timeout, verify; changed "
            "only in spelling: mode ('fast' -> \"fast\")",
-           "c=2 (now required); not pinned: b (old default 1 is "
-           "positional-only in the old version: no name to pass; now 2); "
+           "not every changed default can be pinned, so none is; not "
+           "pinned: b (old default 1 is positional-only in the old version: "
+           "no name to pass; now 2); could be pinned: c=2 (now required); "
            "changed only in spelling: d (1e3 -> 1000.0)",
            "already passed: b, c; changed only in spelling: d (1e3 -> "
            "1000.0)",
@@ -476,8 +626,9 @@ def case_plans():
            "in 2.0.0",
            "the call passes 10 positional argument(s) and the old signature "
            "has 9 named one(s): the call was already wrong",
-           "default=None (now SENTINEL); not pinned: ghost (old default 0 "
-           "is not a parameter of the old signature the tool read; now 1)",
+           "default (old default None is a placeholder, not a value; now "
+           "SENTINEL), ghost (old default 0 is not a parameter of the old "
+           "signature the tool read; now 1)",
            "the function also carries a flag: y is now required in 2.0.0 "
            "and cannot be pinned (old default 2 is positional-only in the "
            "old version: no name to pass)",
@@ -487,6 +638,73 @@ def case_plans():
            "the moved parameter(s) are not passed here: z; flagged: y is "
            "now required in 2.0.0 and cannot be pinned (old default 2 is "
            "positional-only in the old version: no name to pass)"))
+    check("§41's reasons: a pin of a value that changed to None, the "
+          "rest said; a parameter by position counted as passed; equal in "
+          "value needs nothing; each of probe's four with its own reason, "
+          "in the signature's order; a pin beside parameters passed by "
+          "position; left to you with all four; the unpacking names the "
+          "rows 0.1.0 pinned",
+          (d(14).r2.reason, d(15).r2.reason, d(41).r2.reason,
+           d(42).r2.reason, d(43).r2.reason, d(44).r2.reason,
+           d(61).r2.reason, d(62).r2.reason, d(63).r2.reason,
+           d(64).r2.reason, d(10).r2.reason),
+          ("not every changed default can be pinned, so none is; not "
+           "pinned: keepalive (old default None is a placeholder, not a "
+           "value; now True); could be pinned: protocol=2 (now None)",
+           "keepalive (old default None is a placeholder, not a value; now "
+           "True); already passed: protocol",
+           "width=80 (now 100), wrap=True (now None); equal in value: depth "
+           "(0 -> False)",
+           "wrap=True (now None); already passed: width; equal in value: "
+           "depth (0 -> False)",
+           "already passed: width, wrap; equal in value: depth (0 -> False)",
+           "width=80 (now 100), wrap=True (now None); already passed: depth",
+           "not every changed default can be pinned, so none is; not "
+           "pinned: style (old default 'plain'; now 'deprecated', which "
+           "marks the parameter as deprecated), engine (old default 'c'; "
+           "now FAST, which is not a plain value), trim (old default ... is "
+           "a placeholder, not a value; now None), mark (old default 'warn' "
+           "is a placeholder, not a value; now 'auto'); could be pinned: "
+           "level=1 (now 2)",
+           "level=1 (now 2); already passed: engine, mark, style, trim",
+           "style (old default 'plain'; now 'deprecated', which marks the "
+           "parameter as deprecated), engine (old default 'c'; now FAST, "
+           "which is not a plain value), trim (old default ... is a "
+           "placeholder, not a value; now None), mark (old default 'warn' "
+           "is a placeholder, not a value; now 'auto'); already passed: "
+           "level",
+           "the call unpacks `*` or `**`: it may already pass engine, "
+           "level, mark, style, trim",
+           "the call unpacks `*` or `**`: it may already pass pool, "
+           "retries, tags, timeout, verify"))
+    check("§41, a partial pin is withheld with the call as it would be: "
+          "the pins that could be made, one per line in a call that ends "
+          "with a comma on its own line, the comment of the first line not "
+          "copied, the comment on the last argument kept there, a blank "
+          "line not copied; and the call itself has no new text",
+          (d(7).r2.would_be, d(8).r2.would_be, d(12).r2.would_be,
+           d(14).r2.would_be, d(19).r2.would_be, d(21).r2.would_be,
+           d(25).r2.would_be, d(29).r2.would_be, d(35).r2.would_be,
+           d(36).r2.would_be, d(61).r2.would_be,
+           d(7).would_be, d(61).would_be, d(15).r2.would_be,
+           d(63).r2.would_be),
+          ('fetch("u", retries=3, verify=True, tags=())',
+           'fetch("u", 5, 9, verify=True, tags=())',
+           'shape(1, c=2)',
+           'Session("h", protocol=2)',
+           'alphalib.opts.fetch("u", timeout=2, retries=3, verify=True, '
+           'tags=())',
+           'fetch(\n    "u",\n    retries=1,\n    verify=True,\n'
+           '    tags=(),\n)',
+           'fetch(\n    "u",  # the url\n    retries=1,\n    verify=True,\n'
+           '    tags=(),\n)',
+           'fetch(\n    "u",\n    retries=1,  # retry once\n'
+           '    verify=True,\n    tags=(),\n)',
+           'fetch(retries=3, verify=True, tags=())',
+           'fetch(\n    "u",\n\n    retries=1,\n    verify=True,\n'
+           '    tags=(),\n)',
+           'alphalib.opts.probe(1, level=1)',
+           None, None, None, None))
     check("a withheld rule still says what it would be, its own edit: R1 "
           "on 21 and 23, R2 under ship's flag and spread's; none where the "
           "reason stopped the computation (20, 14, 32)",
@@ -510,6 +728,10 @@ def case_plans():
            (15, 21), "alphalib.core.Client.parse", (5, 19, 20),
            "alphalib.opts.fetch", (23, 24, 25, 26, 27, 28, 29, 30),
            "alphalib.opts.Session.get", (36, 40)))
+    check("§41's plans name render and probe and carry their rows",
+          (d(41).symbol, d(41).rows, d(61).symbol, d(61).rows),
+          ("alphalib.opts.render", (60, 61, 62),
+           "alphalib.opts.probe", (63, 64, 65, 66, 67)))
     by_path = {df.path: df for df in diffs}
     ct, dt = by_path[CASES].text, by_path[DEFAULTS].text
     minus = lambda t: sum(1 for ln in t.splitlines()  # noqa: E731
@@ -518,8 +740,10 @@ def case_plans():
                          if ln.startswith("+") and not ln.startswith("+++"))
     check("two files' diffs: cases.py changes 18 source lines, the comment "
           "kept and the pin after it, nothing else touched, the two calls "
-          "of line 30 both edited; defaults.py changes 9 calls, the "
-          "multi-line ones pinned a line at a time, the comment not copied",
+          "of line 30 both edited; defaults.py changes 9 calls (R1's emit "
+          "and §41's eight pinned ones: 5 lines replaced, 8 added), the "
+          "multi-line ones pinned a line at a time, the comments not "
+          "copied, and no call §41 withholds is touched",
           (sorted(by_path), minus(ct), plus(ct),
            '+r = Client("h", port=1,  # the port' in ct,
            "+           db=2, retries=3)" in ct,
@@ -532,21 +756,25 @@ def case_plans():
            "+m = helper(1, 2, 3, d=1)" in ct,
            by_path[CASES].old == (PROJECT / CASES).read_text(),
            minus(dt), plus(dt),
-           dt.count("+    timeout=None,\n+    verify=True,\n+    pool=None,\n"
-                    "+    tags=(),\n )"),
-           '+f = shape(1, c=2)' in dt,
-           '+k = Session.get(h, "k", default=None)' in dt,
-           dt.count("# the url"), dt.count("# retry once"),
+           dt.count("+    width=80,\n+    wrap=True,\n )"),
+           '+w = alphalib.opts.render("t", width=80, wrap=True)' in dt,
+           "+wh = alphalib.opts.probe(1, 'x', 'x', 1, 'x', level=1)" in dt,
+           dt.count("# the text"), dt.count("# one deep"),
            "+t = emit(items=(x for x in y))" in dt,
-           "+u = fetch(timeout=None, retries=3, verify=True, pool=None, "
-           "tags=())" in dt),
+           "+wk = alphalib.opts.render(width=80, wrap=True)" in dt,
+           sorted(ln[1:].split(" =")[0] for ln in dt.splitlines()
+                  if ln.startswith("-") and not ln.startswith("---")),
+           "timeout=None" in dt or "pool=None" in dt
+           or "keepalive=None" in dt or "default=None" in dt),
           ([CASES, DEFAULTS], 18, 18, True, True, True, True, True, True,
-           False, True, True, True, 10, 26, 4, True, True, 1, 1, True,
-           True))
+           False, True, True, True, 5, 13, 4, True, True, 1, 1, True,
+           True, ["t", "w", "wa", "wh", "wk"], False))
     check("the files were not written by render",
           ('a = Client("localhost", 6380, 2)' in (PROJECT / CASES).read_text(),
-           'a = fetch("u")\n' in (PROJECT / DEFAULTS).read_text()),
-          (True, True))
+           'a = fetch("u")\n' in (PROJECT / DEFAULTS).read_text(),
+           'w = alphalib.opts.render("t")\n'
+           in (PROJECT / DEFAULTS).read_text()),
+          (True, True, True))
     compile(by_path[DEFAULTS].new, DEFAULTS, "exec")
     compile(by_path[CASES].new, CASES, "exec")
     return plans, diffs
@@ -586,11 +814,17 @@ def case_without_old() -> None:
            (D, 20, "", "flag"), (D, 21, "", "flag"), (D, 25, "", "flag"),
            (D, 29, "", "flag"), (D, 33, "flag", "flag"),
            (D, 34, "flag", "left"),
-           (D, 35, "", "flag"), (D, 36, "", "flag")])
-    check("R1 24 withheld, 1 need nothing; R2 0 pinned, 37 withheld, 2 "
-          "left to you, 1 need nothing",
+           (D, 35, "", "flag"), (D, 36, "", "flag"),
+           (D, 41, "", "flag"), (D, 42, "", "flag"), (D, 43, "", "flag"),
+           (D, 44, "", "flag"), (D, 48, "", "flag"), (D, 52, "", "flag"),
+           (D, 56, "", "flag"), (D, 61, "", "flag"), (D, 62, "", "flag"),
+           (D, 63, "", "flag"), (D, 64, "", "flag"), (D, 65, "", "flag")])
+    check("R1 24 withheld, 1 need nothing; R2 0 pinned, 49 withheld, 2 "
+          "left to you, 1 need nothing: the lines up to 36 as in 0.1.0, "
+          "since a row §41 holds still needs the signature to say whether "
+          "the call passes it, and §41's twelve all withheld",
           (counts(plans, "r1"), counts(plans, "r2")),
-          ((0, 24, 0, 1), (0, 37, 2, 1)))
+          ((0, 24, 0, 1), (0, 49, 2, 1)))
     reasons = {(p.hit.file, p.hit.line): p for p in plans}
     check("the reason names what is missing",
           (reasons[(C, 9)].r1.reason, reasons[(C, 14)].r1.reason,
@@ -610,6 +844,16 @@ def case_without_old() -> None:
            "only in spelling: mode ('fast' -> \"fast\")",
            "the call unpacks `*` or `**`: it may already pass pool, "
            "retries, tags, timeout, verify"))
+    check("§41 without the signature: a call whose only rows are held "
+          "ones (probe with level passed; render with depth alone left) is "
+          "withheld for the signature, not left to the user or found "
+          "needing nothing; the unpacking is decided without it",
+          (reasons[(D, 63)].r2.reason, reasons[(D, 43)].r2.reason,
+           reasons[(D, 15)].r2.reason, reasons[(D, 64)].r2.reason),
+          ("the old signature could not be read: alphalib is not installed "
+           "here",) * 3
+          + ("the call unpacks `*` or `**`: it may already pass engine, "
+             "level, mark, style, trim",))
     check("no rewrite without the signature: an empty diff",
           rw.render(PROJECT, plans), [])
 
@@ -631,28 +875,30 @@ def case_apply(tmp: pathlib.Path) -> None:
            'a = Client("localhost", port=6380, db=2, retries=3)' in text,
            'Client("h", port=1,  # the port\n           db=2, retries=3)'
            in text,
-           'h = Session("h", protocol=2, keepalive=None)' in dtext,
-           'retries=1,  # retry once\n    timeout=None,' in dtext),
-          ([CASES, DEFAULTS], True, True, True, True, True, True))
+           'w = alphalib.opts.render("t", width=80, wrap=True)' in dtext,
+           'depth=1,  # one deep\n    width=80,\n    wrap=True,\n)' in dtext,
+           'h = Session("h")\n' in dtext
+           and 'retries=1,  # retry once\n)' in dtext),
+          ([CASES, DEFAULTS], True, True, True, True, True, True, True))
     located2 = loc.locate(copy, all_changes(), api)
     plans2 = rw.decide(located2, all_changes(), api)
-    check("the second run finds the same 50 hits, rewrites nothing: R1 0 "
-          "rewritten, 9 withheld, 19 need nothing; R2 0 pinned, 10 "
-          "withheld, 13 left to you (the calls whose unpinnable rows "
-          "remain: limit and hooks on nine fetch calls, b on shape(1, c=2), "
-          "ghost on the two get calls, sep on emit), 18 need nothing, every "
-          "former pin 'already passed'",
+    check("the second run finds the same 62 hits, rewrites nothing: R1 0 "
+          "rewritten, 9 withheld, 20 need nothing; R2 0 pinned, 22 "
+          "withheld (the partial pins are still partial), 6 left to you, "
+          "25 need nothing, every former pin 'already passed'",
           (len(located2.hits), counts(plans2, "r1"), counts(plans2, "r2"),
            sum(1 for p in plans2 if p.r2.action == "nothing"
                and p.r2.reason.startswith("already passed")),
            sum(1 for p in plans2 if p.r1.action == "nothing"
                and p.r1.reason.startswith("already passed by name")),
            rw.render(copy, plans2)),
-          (50, (0, 9, 0, 20), (0, 10, 13, 18), 18, 17, []))
+          (62, (0, 9, 0, 20), (0, 22, 6, 25), 25, 17, []))
     check("the original fixture is untouched",
           ('a = Client("localhost", 6380, 2)' in (PROJECT / CASES).read_text(),
-           'a = fetch("u")\n' in (PROJECT / DEFAULTS).read_text()),
-          (True, True))
+           'a = fetch("u")\n' in (PROJECT / DEFAULTS).read_text(),
+           'w = alphalib.opts.render("t")\n'
+           in (PROJECT / DEFAULTS).read_text()),
+          (True, True, True))
 
 
 def case_edges(tmp: pathlib.Path) -> None:
@@ -760,7 +1006,9 @@ def case_edges(tmp: pathlib.Path) -> None:
     diffs5 = rw.render(proj5, plans5)
     check("two old signatures for one name: both rules withheld with the "
           "reason, each would-be from the first signature, both functions "
-          "named, no diff",
+          "named, no diff; R2 says first that the pin would be partial "
+          "(Session's rows name no parameter of Client), §41, where 0.1.0 "
+          "printed the flag alone",
           ([(p.action, p.r1.action, p.r1.reason, p.r1.would_be, p.r2.action,
              p.r2.reason, p.r2.would_be, p.symbols) for p in plans5],
            diffs5),
@@ -769,7 +1017,12 @@ def case_edges(tmp: pathlib.Path) -> None:
              "alphalib.core.Client.__init__ and "
              "alphalib.opts.Session.__init__, whose old signatures differ",
              'Client("h", port=1)', "flag",
-             "the function also carries a flag: the call resolves to "
+             "not every changed default can be pinned, so none is; not "
+             "pinned: protocol (old default 2 is not a parameter of the old "
+             "signature the tool read; now None), keepalive (old default "
+             "None is not a parameter of the old signature the tool read; "
+             "now True); could be pinned: retries=3 (now 5); the function "
+             "also carries a flag: the call resolves to "
              "alphalib.core.Client.__init__ and "
              "alphalib.opts.Session.__init__, whose old signatures differ",
              'Client("h", 1, retries=3)',
@@ -779,8 +1032,8 @@ def case_edges(tmp: pathlib.Path) -> None:
     # does not) must not put the no-newline marker inside a hunk
     proj6 = tmp / "formfeed"
     proj6.mkdir()
-    (proj6 / "g.py").write_text('from alphalib.opts import fetch\n\x0c\n'
-                                'x = 1\ns = "a\x1cb"\na = fetch("u")\n')
+    (proj6 / "g.py").write_text('from alphalib.opts import render\n\x0c\n'
+                                'x = 1\ns = "a\x1cb"\na = render("t")\n')
     located6 = loc.locate(proj6, rows, api)
     diffs6 = rw.render(proj6, rw.decide(located6, rows, api))
     (tmp / "ff.diff").write_text(diffs6[0].text, encoding="utf-8")
@@ -815,10 +1068,11 @@ def case_edges(tmp: pathlib.Path) -> None:
     proj4 = tmp / "shapes"
     proj4.mkdir()
     (proj4 / "e.py").write_text('from alphalib import Client\n'
-                                'from alphalib.opts import fetch\n'
+                                'from alphalib.opts import fetch, render\n'
                                 'a = Client(\n    "h",\n    1\n)\n'
                                 'b = Client("h",)\n'
-                                'c = fetch(x for x in y)\n')
+                                'c = render(x for x in y)\n'
+                                'd = fetch(x for x in y)\n')
     located4 = loc.locate(proj4, rows, api)
     diffs4 = rw.render(proj4, rw.decide(located4, rows, api))
     check("the pins join a multi-line call's last line, take one space "
@@ -826,12 +1080,20 @@ def case_edges(tmp: pathlib.Path) -> None:
           "generator argument",
           diffs4[0].new,
           'from alphalib import Client\n'
-          'from alphalib.opts import fetch\n'
+          'from alphalib.opts import fetch, render\n'
           'a = Client(\n    "h",\n    port=1, retries=3\n)\n'
           'b = Client("h", retries=3,)\n'
-          'c = fetch((x for x in y), timeout=None, retries=3, verify=True, '
-          'pool=None, tags=())\n')
+          'c = render((x for x in y), width=80, wrap=True)\n'
+          'd = fetch(x for x in y)\n')
     compile(diffs4[0].new, "e.py", "exec")
+    plans4 = {p.hit.line: p for p in rw.decide(located4, rows, api)}
+    rw.render(proj4, list(plans4.values()))
+    check("§41: a generator argument in a call whose pin is withheld as "
+          "partial is left as it is in the file, and takes its parentheses "
+          "in the would-be",
+          (plans4[9].r2.action, plans4[9].would_be, plans4[9].r2.would_be),
+          ("flag", None,
+           'fetch((x for x in y), retries=3, verify=True, tags=())'))
     r2line = next(ln for ln in report.splitlines()
                   if "R2, pin the old default: default=(" in ln)
     check("the whole value goes into the diff, and the report's R2 line "
@@ -839,6 +1101,138 @@ def case_edges(tmp: pathlib.Path) -> None:
           (f'+v = c.get("k", default={long_tuple})' in diffs[0].text,
            long_tuple in r2line, "…" in r2line),
           (True, False, True))
+    # §41 and a parameter made required: an old default that is a value is
+    # pinned as before; one that is None is a flag, since no pin of the
+    # tool's can answer it and the call will not run on the new version
+    proj7 = tmp / "required"
+    proj7.mkdir()
+    (proj7 / "h.py").write_text('from alphalib.opts import Session, ship\n'
+                                'm = ship("p")\n'
+                                's = Session("h", 1, protocol=3, '
+                                'keepalive=True)\n'
+                                'v = s.get("k")\n')
+    rows7 = [change(70, "alphalib.opts.ship", "PARAMETER_CHANGED_REQUIRED",
+                    "compress", "", score=0.5),
+             change(71, "alphalib.opts.Session.get",
+                    "PARAMETER_CHANGED_REQUIRED", "default", "", score=0.5)]
+    located7 = loc.locate(proj7, rows7, api)
+    plans7 = sorted(rw.decide(located7, rows7, api),
+                    key=lambda p: p.hit.line)
+    diffs7 = rw.render(proj7, plans7)
+    check("§41, a parameter made required: False, a value, is pinned as "
+          "in 0.1.0; None is not, and is a flag (the call will not run on "
+          "2.0.0 and the tool cannot say what to pass)",
+          ([(p.hit.line, p.action, p.r2.action, p.pins, p.r2.reason,
+             p.would_be) for p in plans7],
+           [d.path for d in diffs7],
+           'm = ship("p", compress=False)\n' in diffs7[0].new,
+           'v = s.get("k")\n' in diffs7[0].new),
+          ([(2, "rewrite", "rewrite", ("compress=False",),
+             "compress=False (now required)", 'ship("p", compress=False)'),
+            (4, "flag", "flag", (),
+             "the function also carries a flag: default is now required in "
+             "2.0.0 and cannot be pinned (old default None is a "
+             "placeholder, not a value)", None)],
+           ["h.py"], True, True))
+    # §41 beside R1: R1 rewrites the call, R2's pin would be partial and
+    # is withheld alone; its would-be is the call as R1 leaves it, with
+    # the pin that could be made
+    proj8 = tmp / "beside"
+    proj8.mkdir()
+    (proj8 / "i.py").write_text('from alphalib import Client\n'
+                                'c = Client("h", 1)\n')
+    rows8 = rows + [change(72, "alphalib.core.Client.__init__",
+                           "PARAMETER_CHANGED_DEFAULT", "db",
+                           "alphalib.Client.__init__", "0", "UNSET",
+                           score=0.5)]
+    located8 = loc.locate(proj8, rows8, api)
+    plans8 = rw.decide(located8, rows8, api)
+    diffs8 = rw.render(proj8, plans8)
+    check("§41, a partial pin beside R1: the call is rewritten by R1 "
+          "alone, R2 is withheld with its reason, and R2's would-be "
+          "carries R1's name and the pin that could be made",
+          ([(p.action, p.r1.action, p.names, p.r2.action, p.pins,
+             p.would_be, p.r2.would_be, p.r2.reason) for p in plans8],
+           [d.new for d in diffs8]),
+          ([("rewrite", "rewrite", ("port",), "flag", ("retries=3",),
+             'Client("h", port=1)', 'Client("h", port=1, retries=3)',
+             "not every changed default can be pinned, so none is; not "
+             "pinned: db (old default 0; now UNSET, which is not a plain "
+             "value); could be pinned: retries=3 (now 5)")],
+           ['from alphalib import Client\nc = Client("h", port=1)\n']))
+    # §41, after the guards were broken on purpose: three places no check
+    # above reached. First, a row equal in value. Beside a default that
+    # cannot be pinned, the reason for leaving the call to the user says
+    # it; and it is still a pin 0.1.0 made, so an unpacking names it and
+    # an unread signature withholds the call that leaves only it.
+    proj9 = tmp / "equal"
+    proj9.mkdir()
+    (proj9 / "j.py").write_text('from alphalib.opts import render\n'
+                                'a = render("t")\n'
+                                'b = render("t", 1, **kw)\n'
+                                'c = render("t", width=1)\n')
+    rows9 = [change(73, "alphalib.opts.render", "PARAMETER_CHANGED_DEFAULT",
+                    "width", "", "80", "WIDE", score=0.5),
+             change(74, "alphalib.opts.render", "PARAMETER_CHANGED_DEFAULT",
+                    "depth", "", "0", "False", score=0.5)]
+    read9 = sorted(rw.decide(loc.locate(proj9, rows9, api), rows9, api),
+                   key=lambda p: p.hit.line)
+    unread9 = sorted(rw.decide(loc.locate(proj9, rows9, None), rows9, None,
+                               "alphalib is not installed here"),
+                     key=lambda p: p.hit.line)
+    not_read = ("the old signature could not be read: alphalib is not "
+                "installed here")
+    check("§41, a row equal in value: said in the left-to-you reason "
+          "beside a default that cannot be pinned; named by an unpacking; "
+          "said where it needs nothing; and with the signature unread the "
+          "call that leaves only it is withheld, as 0.1.0 withheld it",
+          ([(p.hit.line, p.action, p.r2.reason) for p in read9],
+           [(p.hit.line, p.action, p.r2.reason) for p in unread9]),
+          ([(2, "left", "width (old default 80; now WIDE, which is not a "
+                        "plain value); equal in value: depth (0 -> False)"),
+            (3, "flag", "the call unpacks `*` or `**`: it may already pass "
+                        "depth"),
+            (4, "nothing", "already passed: width; equal in value: depth "
+                           "(0 -> False)")],
+           [(2, "flag", not_read),
+            (3, "flag", "the call unpacks `*` or `**`: it may already pass "
+                        "depth, width"),
+            (4, "flag", not_read)]))
+    # second, a call that was already wrong (style by position and by
+    # keyword) and leaves only rows the rule holds: withheld as in 0.1.0,
+    # not left to the user
+    proj10 = tmp / "wrong"
+    proj10.mkdir()
+    (proj10 / "k.py").write_text('from alphalib.opts import probe\n'
+                                 'd = probe(1, "x", style="y", level=3)\n')
+    rows10 = strict_changes()
+    plans10 = rw.decide(loc.locate(proj10, rows10, api), rows10, api)
+    check("§41, a call already wrong that leaves only held rows (engine, "
+          "trim, mark) is withheld for that reason",
+          [(p.action, p.r2.action, p.pins, p.r2.reason) for p in plans10],
+          [("flag", "flag", (), "style is passed by position and by "
+                                "keyword: the call is already wrong")])
+    # third, a parameter made required from None, under an unpacking: the
+    # flag names it, and it is not listed among what the unpacking may
+    # already pass (0.1.0, which pinned it, listed it there)
+    proj11 = tmp / "unpacked"
+    proj11.mkdir()
+    (proj11 / "l.py").write_text('from alphalib.opts import Session\n'
+                                 's = Session("h", 1, protocol=3, '
+                                 'keepalive=True)\n'
+                                 'v = s.get("k", **kw)\n')
+    rows11 = [change(75, "alphalib.opts.Session.get",
+                     "PARAMETER_CHANGED_REQUIRED", "default", "", score=0.5)]
+    plans11 = rw.decide(loc.locate(proj11, rows11, api), rows11, api)
+    check("§41, a parameter made required from None under an unpacking: "
+          "withheld, the flag names it, the unpacking's line does not",
+          [(p.hit.line, p.action, p.r2.action, p.pins, p.r2.reason)
+           for p in plans11],
+          [(3, "flag", "flag", (),
+            "the call unpacks `*` or `**`: it may already pass the "
+            "parameter(s); the function also carries a flag: default is "
+            "now required in 2.0.0 and cannot be pinned (old default None "
+            "is a placeholder, not a value)")])
 
 
 def run(argv):
@@ -860,8 +1254,8 @@ def case_cli(tmp: pathlib.Path) -> None:
     lines = out.splitlines()
     check("exit 1; the footer counts each rule",
           (code, "R1, pass by name: 16 call(s) rewritten, 9 withheld, "
-                 "4 need nothing. R2, pin the old default: 26 call(s) "
-                 "pinned, 10 withheld, 2 left to you, 3 need nothing; the "
+                 "4 need nothing. R2, pin the old default: 21 call(s) "
+                 "pinned, 22 withheld, 6 left to you, 4 need nothing; the "
                  "diff follows." in out), (1, True))
     # the decision prints under the FUNCTION's entry (Client.__init__),
     # not under the class's own row (the base removed), which the same
@@ -916,18 +1310,37 @@ def case_cli(tmp: pathlib.Path) -> None:
            "accept its new default"))
     i = next(k for k, ln in enumerate(lines)
              if ln.startswith("       defaults.py:7:5 "))
-    check("under fetch(\"u\"): the pins with their new values, what is not "
-          "pinned and why, and the cosmetic row",
+    check("under fetch(\"u\"): withheld, a partial pin (§41): what is not "
+          "pinned and why, what could be, the cosmetic row, and the call "
+          "as it would be",
           (lines[i + 1].strip(), lines[i + 2].strip()),
-          ('-> rewritten: fetch("u", timeout=None, retries=3, verify=True, '
-           "pool=None, tags=())",
-           "R2, pin the old default: timeout=None (now DEFAULT_TIMEOUT), "
-           "retries=3 (now 5), verify=True (now False), pool=None (now "
-           "Pool()), tags=() (now None); not pinned: limit (old default "
-           "DEFAULT_LIMIT is not a plain value; now 20), hooks (old default "
-           "[] is a mutable container; now None); changed only in "
-           "spelling: mode ('fast' -> \"fast\"); delete an argument to "
-           "accept its new default"))
+          ("-> withheld",
+           "R2 withheld: not every changed default can be pinned, so none "
+           "is; not pinned: timeout (old default None is a placeholder, not "
+           "a value; now DEFAULT_TIMEOUT), limit (old default DEFAULT_LIMIT "
+           "is not a plain value; now 20), hooks (old default [] is a "
+           "mutable container; now None), pool (old default None is a "
+           "placeholder, not a value; now Pool()); could be pinned: "
+           "retries=3 (now 5), verify=True (now False), tags=() (now None); "
+           "changed only in spelling: mode ('fast' -> \"fast\") | would be: "
+           'fetch("u", retries=3, verify=True, tags=())'))
+    i = next(k for k, ln in enumerate(lines)
+             if ln.startswith("       defaults.py:41:5 "))
+    check("under render(\"t\"): the pins with their new values and the row "
+          "equal in value (§41)",
+          (lines[i + 1].strip(), lines[i + 2].strip()),
+          ('-> rewritten: alphalib.opts.render("t", width=80, wrap=True)',
+           "R2, pin the old default: width=80 (now 100), wrap=True (now "
+           "None); equal in value: depth (0 -> False); delete an argument "
+           "to accept its new default"))
+    i = next(k for k, ln in enumerate(lines)
+             if ln.startswith("       defaults.py:63:6 "))
+    check("under probe(1, level=3): left to you, each of the four with "
+          "its reason (§41)",
+          (lines[i + 1].strip(), lines[i + 2].strip()[:77]),
+          ("-> left to you",
+           "R2 left to you: style (old default 'plain'; now 'deprecated', "
+           "which marks the"))
     i = next(k for k, ln in enumerate(lines)
              if ln.startswith("       defaults.py:9:5 "))
     check("under the all-named fetch: left to you, the rows only the user "
@@ -979,14 +1392,18 @@ def case_cli(tmp: pathlib.Path) -> None:
            "--- a/cases.py" in out,
            'a = Client("localhost", port=6380, db=2, retries=3)'
            in (copy / CASES).read_text(),
-           'p = fetch(\n    "u",\n    retries=1,\n    timeout=None,\n'
-           in (copy / DEFAULTS).read_text()), (1, True, True, True, True))
+           'wc = alphalib.opts.render(\n    "t",\n    depth=1,\n'
+           '    width=80,\n    wrap=True,\n)\n'
+           in (copy / DEFAULTS).read_text(),
+           'p = fetch(\n    "u",\n    retries=1,\n)\n'
+           in (copy / DEFAULTS).read_text()),
+          (1, True, True, True, True, True))
     code, out, err = run(base)
     check("the run after --apply: nothing to rewrite, no diff, still exit 1 "
           "for the flagged lines",
           (code, "R1, pass by name: 0 call(s) rewritten, 9 withheld, "
                  "20 need nothing. R2, pin the old default: 0 call(s) "
-                 "pinned, 10 withheld, 13 left to you, 18 need nothing."
+                 "pinned, 22 withheld, 6 left to you, 25 need nothing."
                  in out,
            "--- a/" in out),
           (1, True, False))
@@ -1007,7 +1424,7 @@ def case_cli(tmp: pathlib.Path) -> None:
     check("without the old version: no rewrite, every candidate withheld "
           "with the reason, no diff",
           (code, "R1, pass by name: 0 call(s) rewritten, 24 withheld, 1 need "
-                 "nothing. R2, pin the old default: 0 call(s) pinned, 37 "
+                 "nothing. R2, pin the old default: 0 call(s) pinned, 49 "
                  "withheld, 2 left to you, 1 need nothing." in out,
            "R1 withheld: the old signature could not be read: the old "
            "version was not read (see the environment line above)" in out,
@@ -1031,8 +1448,9 @@ def main() -> None:
         print("\nDo not ship R2 until this passes.")
         sys.exit(1)
     print("All checks passed. R1 names what the old signature names, R2 pins")
-    print("the old default where it is a plain value, and both say why")
-    print("everywhere else.")
+    print("the old default where it is a value the call relied on, the new")
+    print("one is plain and the whole call can be pinned (NOTES 41), and")
+    print("both say why everywhere else.")
 
 
 if __name__ == "__main__":

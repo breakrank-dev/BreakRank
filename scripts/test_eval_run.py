@@ -32,11 +32,17 @@ The report, parsed: the fixture project (scripts/fixtures/rewrite_app)
 against the fixture site and bundle gives exit 1 and
   2 files read, 2 mention the import root; the old version read;
   48 lines use 38 of the 45 changes; 50 hits: 48 resolved, 0 referenced,
-  2 unverified; R1 16 rewritten, 9 withheld, 4 need nothing; R2 26
-  pinned, 10 withheld, 2 left to you, 3 need nothing; decision lines:
-  32 rewritten, 13 withheld, 1 left to you, 2 need nothing; the diff
+  2 unverified; R1 16 rewritten, 9 withheld, 4 need nothing; R2 13
+  pinned, 20 withheld, 5 left to you, 3 need nothing; decision lines:
+  19 rewritten, 23 withheld, 4 left to you, 2 need nothing; the diff
   holds 2 files.
-These are scripts/test_fixer_rewrite.py's numbers. The unit counted is
+These are scripts/test_fixer_rewrite.py's numbers for the forty-five
+changes this bundle holds, with R2 as NOTES §41 made it on 11 Dec (26
+pinned, 10 withheld, 2 left to you, 3 need nothing, and 32, 13, 1, 2
+before it: a pin is no longer made of None, nor a partial one); that
+test's own bundle adds eight rows on render and probe, which this one
+does not hold, so the calls from line 41 of defaults.py are no hits
+here. The unit counted is
 a CALL: the report prints a call's decision under every entry whose
 rows the call meets (a call resolving to two defining paths appears
 twice; scripts/test_fixer_rewrite.py asserts as much), so the decision
@@ -222,8 +228,8 @@ def main() -> None:
                "lines": 48, "changes_used": 38, "changes": 45, "hits": 50,
                "resolved": 48, "referenced": 0, "unverified": 2,
                "r1_rewritten": 16, "r1_withheld": 9, "r1_nothing": 4,
-               "r2_pinned": 26, "r2_withheld": 10, "r2_left": 2,
-               "r2_nothing": 3, "rewritten": 32, "withheld": 13, "left": 1,
+               "r2_pinned": 13, "r2_withheld": 20, "r2_left": 5,
+               "r2_nothing": 3, "rewritten": 19, "withheld": 23, "left": 4,
                "nothing": 2, "diff_files": 2, "error": ""})
         quiet = er.parse_report(
             "redis 7.4.1 -> 8.0.0: 1 release(s) crossed, 134 change(s); "
@@ -331,7 +337,7 @@ def main() -> None:
                  r["hits"], r["rewritten"], r["withheld"], r["error"])
                 for r in rows],
                (root / "counts.csv").is_file()),
-              ([("rewrite_app", "alphalib", "1.0.0", "2.0.0", 1, 50, 32, 13,
+              ([("rewrite_app", "alphalib", "1.0.0", "2.0.0", 1, 50, 19, 23,
                  ""),
                 ("rewrite_app", "zeta", "1.0", "2.0", None, None, None, None,
                  "no old version")],
@@ -384,7 +390,7 @@ def main() -> None:
                sum(1 for c in calls if c["kind"] == "withheld"),
                calls[0]["file"], calls[0]["line"], calls[0]["kind"],
                calls[0]["symbol"], len(calls[0]["rules"])),
-              (48, 32, 13, "cases.py", 9, "rewritten",
+              (48, 19, 23, "cases.py", 9, "rewritten",
                "alphalib.core.Client.__init__", 2))
         nested = [c for c in calls
                   if c["file"] == "cases.py" and c["line"] == 30]

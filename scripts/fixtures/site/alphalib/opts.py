@@ -42,3 +42,17 @@ class Session:
 
     def get(self, key, default=None):
         return default
+
+
+# NOTES §41's shapes (scripts/test_fixer_rewrite.py). In 2.0.0 render's
+# width becomes 100, its wrap None and its depth False, which is 0 in
+# another type: the first two can be pinned and the third needs no pin.
+# probe's level becomes 2 and can be pinned; its other four cannot: style
+# becomes 'deprecated', engine a name (FAST), trim was `...` and mark was
+# 'warn', neither a value a call relied on.
+def render(text, width=80, wrap=True, depth=0):
+    return (text, width, wrap, depth)
+
+
+def probe(x, style='plain', engine='c', trim=..., mark='warn', level=1):
+    return (x, style, engine, trim, mark, level)
