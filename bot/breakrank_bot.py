@@ -365,8 +365,8 @@ def _render(results: list[Result], skipped: list[Change], max_packages: int,
     lines += ["", "---",
               "The edits are suggestions: nothing was changed in this branch. "
               "To run the same check locally, install `breakrank-fix` "
-              "(`pipx install .` in a clone of "
-              "[BreakRank](https://github.com/breakrank-dev/BreakRank)) and "
+              "(`pipx install \"git+https://github.com/breakrank-dev/"
+              "BreakRank.git@v0.1.1\"`) and "
               "run it in the project, where `--env` is a virtual environment "
               "that still has the old version installed:", "",
               fence("\n".join(local_command(r.change) for r in results)

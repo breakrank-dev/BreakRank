@@ -98,7 +98,7 @@ changed name and prints the mechanical fixes as a diff. It works offline and
 writes nothing unless you add `--apply`.
 
 ```bash
-pipx install "git+https://github.com/breakrank-dev/BreakRank.git@v0.1.0"
+pipx install "git+https://github.com/breakrank-dev/BreakRank.git@v0.1.1"
 breakrank-fix redis --to 8.0.0 --env .venv   # run inside your project; --env is its virtual environment
 breakrank-fix --list                         # the packages the tool holds
 ```
@@ -112,7 +112,7 @@ its limits are in [bot/README.md](bot/README.md).
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: breakrank-dev/BreakRank/bot@v0.1.0
+      - uses: breakrank-dev/BreakRank/bot@v0.1.1
 ```
 
 ## Architecture
@@ -236,4 +236,4 @@ API changes; griffe does. BreakRank decides **which of those changes matter**.
 Package sources are downloaded from PyPI, analysed and discarded; only
 derived signatures and counts are stored. No third-party source code is
 redistributed. The project is MIT licensed: see [LICENSE](LICENSE). To
-report a vulnerability, see [SECURITY.md](SECURITY.md).
+report a vulnerability, see [SECURITY.md](SECURITY.md). Release notes are in [CHANGELOG.md](CHANGELOG.md).
