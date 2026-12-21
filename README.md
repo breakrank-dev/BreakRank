@@ -79,12 +79,15 @@ the final evaluation.
 | Learned LambdaRank model (17 features) against the rule | PR-AUC 0.289 against 0.265; ahead at 4 of 7 dates; the pre-set bar (6 of 7 dates and 1.25×) was not met |
 | Boosted trees against logistic regression | Median 1.2499×, against a pre-set bar of 1.25× |
 | Fixer, locating uses (10 projects) | 230 of 230 calls read by hand named the right library function |
-| Fixer, rewrites (200 read by hand) | 6 correct, 164 no-op, 19 unsafe, 11 wrong |
+| Fixer 0.1, rewrites (200 of 643 read by hand) | 6 correct, 164 no-op, 19 unsafe, 11 wrong |
+| Fixer 0.2, rewrites (97 of 105 read by hand) | 7 correct, 90 no-op, 0 unsafe, 0 wrong |
 
 PR-AUC is the area under the precision-recall curve; higher is better. The
 full method and every run are in the [research notebook](docs/NOTES.md)
-(sections 34 to 36 and 38.18), and the hand-read verdicts are in
-[docs/eval/verdicts.csv](docs/eval/verdicts.csv).
+(sections 34 to 36, 38.18 and 41), and the hand-read verdicts are in
+[docs/eval/verdicts.csv](docs/eval/verdicts.csv) and
+[docs/eval/verdicts_41.csv](docs/eval/verdicts_41.csv). The 7 correct
+rewrites of 0.2 are one pin with a known limit (see Limitations).
 
 ## Quick start
 
@@ -98,7 +101,7 @@ changed name and prints the mechanical fixes as a diff. It works offline and
 writes nothing unless you add `--apply`.
 
 ```bash
-pipx install "git+https://github.com/breakrank-dev/BreakRank.git@v0.1.1"
+pipx install "git+https://github.com/breakrank-dev/BreakRank.git@v0.2.0"
 breakrank-fix redis --to 8.0.0 --env .venv   # run inside your project; --env is its virtual environment
 breakrank-fix --list                         # the packages the tool holds
 ```
@@ -112,7 +115,7 @@ its limits are in [bot/README.md](bot/README.md).
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: breakrank-dev/BreakRank/bot@v0.1.1
+      - uses: breakrank-dev/BreakRank/bot@v0.2.0
 ```
 
 ## Architecture
@@ -168,10 +171,15 @@ More in [docs/design.md](docs/design.md) and the [decision log](docs/decisions.m
   for a name that is deep but widely used. The cryptography 47.0.0 preset on
   the site shows such a case.
 - `breakrank-fix`: in all 230 calls that were read by hand, the tool had
-  named the right library function. Its rewriting is another matter: of 200
-  rewrites read, 6 were needed, 164 changed nothing, 19 changed the meaning
-  of the call and 11 would fail under the new version (NOTES §38.18). It only
-  prints a diff, and nothing is written without `--apply`.
+  named the right library function. Since 0.2.0 it rewrites much less: on the
+  10 evaluation projects, 105 calls where 0.1 rewrote 643. Most of the others
+  are left to you, with the old and the new default listed. Of the 105, 97
+  were read by hand: 90 change nothing, 7 keep the old behaviour, and none
+  changes the meaning of the call or fails (NOTES §41.12). All 7 are one pin,
+  and it shows a limit: the tool cannot tell an intended change of a default
+  from one in which the library takes back its own mistake (tqdm 4.68.2, its
+  issue 1760), and there the pin keeps the mistaken behaviour. It only prints
+  a diff, and nothing is written without `--apply`.
 
 ## Data freshness
 
@@ -180,7 +188,8 @@ has that date.
 
 ## Roadmap
 
-- A stricter rule for rewriting changed defaults, and a separate exit code for unreadable files.
+- A check that flags or skips a pin when the new default is a return to an earlier one (see Limitations).
+- A separate exit code for unreadable files.
 - Nightly data updates, with a "data updated on" date on the site.
 - A catch-up run for the packages that failed in the ingest.
 - The GitHub Action downloading fresh data from a release asset.
