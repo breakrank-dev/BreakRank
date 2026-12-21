@@ -11841,3 +11841,346 @@ On 17 Dec the eight test scripts were run on macOS under Python 3.12.16
 committed: 70 (rewrite), 75 (locate), 50 (bundle), 28 (eval_run), 30
 (sample), 9 (sheet), 11 (verdicts) and 7 (no_execution) ok lines; each
 exits 0 and ends with "All checks passed".
+
+### 41.12 The 60 drawn calls read, and the mark (19 to 21 Dec)
+
+The reading that §41.11 says follows the pull request. The set, the
+criterion and the mark are §41.8's, written on 11 Dec. None of the 60
+calls was read before #46 was merged (18 Dec, 23:58).
+
+**The split (19 Dec).** By sheet number, as §41.8 says: Reader A reads
+#1 to #30 and Reader B #31 to #60, 30 calls each. It was proposed on 18
+Dec at 23:55 and taken up by the second reader on 19 Dec at 01:26,
+before the readers' files existed. The sheet's order is the draw's, so
+the first half holds dask's 6 calls, imbalanced-learn's 2,
+langchain-community's 5, litellm's 3 and 14 of sentry-sdk's 22 asyncpg
+calls; the second half holds the other 8, sentry-sdk's 10 `TypedDict`
+calls and statsmodels' 12. All five tqdm calls fall to the first reader.
+As in §38.18, no call is read by both, each reader's verdict stands for
+his calls, and the record names the reader on every row.
+
+**The suggestions (19 Dec, 00:05 to 00:30).** Written after the merge
+and not before. Each call was read on its own line in its tree, against
+the old and the new version's source under data/eval, and given a
+suggested verdict with a reason that names the lines that decide it. By
+kind, all six being kinds the 200 hold (§41.7):
+
+- asyncpg's `direct_tls=False`, 22 calls, all in sentry-sdk's
+  test_asyncpg.py: no-op. 0.30.0's None takes the negotiation from the
+  connection string or from PGSSLNEGOTIATION and otherwise uses the one
+  False gives (connect_utils.py:515-535); the file's connection string
+  has no query part (test_asyncpg.py:43-44).
+- typing-extensions' `closed=False`, 13 calls: no-op. 4.13.0 only stores
+  the value (typing_extensions.py:1094). sentry-sdk's ten stand under
+  `if TYPE_CHECKING:` and never run; litellm's three run at import, pass
+  no `extra_items`, and nothing in litellm reads `__closed__`.
+- pandas's `obj='Index'` at `assert_index_equal`, 12 calls: no-op.
+  3.0.0's None becomes 'Index' unless the left index is a MultiIndex
+  (asserters.py:245-246) and is used only in a failure's message; none
+  of the twelve can get a MultiIndex.
+- pandas's `engine='python'` at `DataFrame.apply`, 6 calls: no-op. 3.0.0
+  turns None into 'python' first (frame.py:12401-12402), and each
+  receiver is a pandas frame built in the same function.
+- scikit-learn's `max_samples=1.0` at `BaggingClassifier`, 2 calls:
+  no-op. Without `sample_weight`, 1.0 and None draw the same rows in
+  1.8.0 (_bagging.py:78-79, 92-93), and both examples fit without it.
+- tqdm's `ascii=False`, 5 calls, 4.68.1 -> 4.68.2. #9 wraps a generator,
+  so there is no total and no bar and `ascii` is not read: no-op, as
+  #86, #87 and #91. #10 to #13 pass a list, so a bar is drawn: correct,
+  as #90, #92 and #93, the same pin on the same upgrade.
+
+In all: no-op 56, correct 4, unsafe 0, wrong 0; the first half no-op 26
+and correct 4, the second no-op 30. No pin adds a warning under the new
+version, so no reason carries the mark for one.
+
+**The blind reading (19 Dec, 15:05 to 15:30).** As on 19 Nov, and this
+time of every call, not of one call of a kind. The 60 went in three sets
+of 20 (#1 to #20, #21 to #40, #41 to #60) to readers who had the sheet
+without suggestion or reason, each call's tree and the two versions'
+sources, and the verdicts, the criterion, the three clauses and the
+warning rule as §38.18 prints them, less the sentences that name earlier
+calls or their grades. They had nothing else of this record, were told
+to run nothing, and the suggestions were put out of their reach first.
+They gave the suggested verdict on 60 of 60, and none found a pin that
+adds a warning. Their reasons name lines the suggestions had not: tqdm's
+std.py:975-979 and 657-660 on #9, and asyncpg 0.29.0's
+connect_utils.py:386-390, where a query key 0.29.0 does not know goes to
+the server as a setting, so that an `sslnegotiation` in the connection
+string is an input only 0.30.0 reads. The reasons of #7, #9, #10 to #13
+and #17 to #38 were added to from them. No suggestion changed.
+
+Two facts they left open were settled before the readers' files were
+made. #7: whether `skore.evaluate(bagging, X_test, y_test,
+splitter='prefit')`, which follows the fit in the documentation's copy
+of the example, fits the classifier again. skore 0.30.0 builds a report
+on the test data alone for 'prefit'
+(skore/_dispatch/evaluate.py:230-242), so nothing is fitted again and
+no-op stands. #10 to #13: whether an output stream that cannot encode
+the bar's block characters (an io.StringIO, a redirect to a cp1252 file)
+is a value that can reach the line. It was counted as one, as November
+counted it, and that is what makes the four correct and not no-op.
+Neither way of counting touches the mark, which counts unsafe and wrong.
+
+**The readers' files (19 Dec, about 15:40).** `cards_reader_a_60.txt`
+and `cards_reader_b_60.txt`, each with a verdict file
+(`verdicts_reader_a_60.csv`, `verdicts_reader_b_60.csv`: number,
+package, file, line and suggestion, with an empty verdict and note),
+built from the sheet and the suggestions by a script kept with the
+working files. At the head of each: what to do, the rules as the blind
+readers had them, and the kinds of pin in the file in plain language;
+then every call with the edit before and after, its rule line, its
+context, the suggested verdict and the reason. The first twelve digits
+of their sha256: 3a983b337035 and 68be54c79694 (the cards), 392a84f3d971
+and fbe09f6efe41 (the verdict files). Unlike 19 Nov, nothing was
+committed between the suggestions and the reading. What the repository
+held before the reading is §41.8 and §41.11; what the readers were given
+is these four files.
+
+**How the first reader's verdicts were entered (21 Dec).** At his
+asking, as in November, in a spreadsheet built from his card file: one
+row per call, #1 to #30, with the suggested verdict and its reason, the
+pin, the project, the place, the call as written and as edited, and its
+context; his verdict picked from a list of the four words in a column
+that starts empty, a note column beside it, and a second tab with the
+rules and the six kinds as his card file gives them. Every cell was
+checked against the cards' source when the spreadsheet was built. He
+said he was done at 14:29. It was read then and again at 16:41, at the
+same revision: 30 verdicts, each the suggested one, no-op 26 and correct
+4, and a note on every call, each beginning "Agree." and saying what he
+looked at. Nothing but his two columns had changed.
+
+What his notes state was looked up the same day. #2 to #6: the dask call
+stands on the line above the pandas one (test_dataframe.py:2870, :2874,
+:2882) or is the `result` beside it (:3266, :3274). #14 to #16: his note
+takes `TypedDict` to be typing_extensions' own, the import not being
+among the lines his spreadsheet shows ("K" in the note is its context
+column); it is (prometheus.py:18, types/caching.py:5,
+types/integrations/newrelic.py:6). #10 to #13 are below.
+
+**The second reader's verdicts (21 Dec, 16:34).** His verdict file came
+back with the 30 rows as sent (number, package, file, line and
+suggestion unchanged) and 30 verdicts, each no-op, each the suggested
+one. One note, on #49, statsmodels' `cohn.apply`: no warning in pandas
+3.0.0, but its docstring says string values for `engine` will stop being
+supported in a future version, so the pin may need removing later. That
+is right (frame.py:12276-12278), the reason says it too, and it holds
+for all six `engine='python'` pins.
+
+**The first reader's note on #10 to #13 corrects their reason.** The
+reason printed for the four says that on an output stream that cannot
+encode the block characters the unedited call now draws a '#' bar "and
+the pin brings back the old Unicode bar". His note on each says that
+output which is not Unicode does reach the line; that tqdm's notes on
+4.68.2 call the old default an accident that gave users a
+UnicodeEncodeError; and that on such output the pin brings back what
+4.68.1 did, "which can be that error and not a bar". He marked the four
+"Flagged for the rules owner." Three checks were made the same
+afternoon.
+
+tqdm's release notes for 4.68.2, dated 9 Jun 2026 and read in Zenodo's
+record 20612004, call the change of the `ascii` default accidental, give
+its undoing as the fix of issue #1760, and say that a UnicodeEncodeError
+of the 'charmap' codec is avoided by installing neither 4.68.0 nor
+4.68.1. Between the two versions under data/eval, the default at
+std.py:955 (False to None) is the only changed line in the package that
+mentions `ascii`. And both versions were run under Python 3.13.18 on a
+list of three items, with sys.stderr set to four kinds of stream:
+
+```
+sys.stderr                 4.68.1         4.68.2    4.68.2 with the pin
+UTF-8                      blocks         blocks    blocks
+io.StringIO                blocks         '#'       blocks
+cp1252, backslashreplace   escape codes   '#'       escape codes
+cp1252, strict             the error      '#'       the error
+```
+
+"Escape codes" is the bar written out as `\u2588` over and over; "the
+error" is UnicodeEncodeError from the 'charmap' codec, raised inside the
+loop when the bar is first written with a block in it. backslashreplace
+is what Python gives its own sys.stderr; a strict stream is one a
+program has put in its place.
+
+So the note is right and one sentence of the reason is wrong: a stream
+that cannot encode the block characters cannot show them. With the pin,
+4.68.2 writes on every stream what 4.68.1 wrote there: the blocks on a
+stream that has no encoding, escape codes where the stream replaces what
+it cannot encode, and the error on a strict one. The plain-language
+account of the kind at the head of his file has the same slip ("always
+drew the bar with Unicode blocks"). The record keeps the reason as it
+stood in his file and carries his note beside it. The suggestion's
+verdict does not rest on the sentence.
+
+**The verdict on the four, and what the mark rests on.** Correct: under
+4.68.2 the edited line does on each of the four streams what the line
+did under 4.68.1, and on three of them the unedited line does not. That
+is the third question of the criterion and the definition of correct.
+November gave the same pin the same verdict (#90, #92, #93), and its
+reason there already says that "'correct' here preserves a behaviour the
+upgrade meant to undo". The suggestion, the blind reading and the first
+reader give that verdict here. What the first reader flags is that the
+behaviour kept is a fault the library has since mended, and on a strict
+stream an error. There the words of two verdicts fit at once: the edited
+line "fails under the new version", which is how wrong is defined, and
+it does "what the original did under the old", which is how correct is.
+The examples the definition of wrong gives are a name the new version
+does not have and a value it refuses; 4.68.2 accepts `ascii=False`, and
+the error is 4.68.1's own, brought back. The verdicts were not written
+for a pin that brings back a failure. The four are recorded as the
+readers gave them, correct, and the criterion, fixed on 19 Nov, is not
+changed after the reading. What that costs is said here, as §38.18 says
+what its clauses cost: counted as wrong, the four would make 4 of 60,
+one more than the mark of §41.8 allows. The second reader read none of
+the four; the question is put to him with the pull request that carries
+this part.
+
+**Expected of the count, written before it (21 Dec, 16:47).** By the two
+readers' files. Reader A: 30 read, correct 4, no-op 26. Reader B: 30
+read, no-op 30. Together: 60 of the 105 calls that 0.2.0 rewrites on the
+86 runs, correct 4, no-op 56, unsafe 0, wrong 0, all 60 of them R2's. By
+sample package: dask 6, imbalanced-learn 2, litellm 3, sentry-sdk 32 and
+statsmodels 12, all no-op; langchain-community correct 4 and no-op 1. No
+withheld call read, of 366. No warning. No verdict against its
+suggestion.
+
+**The count (21 Dec, 16:48), as the script printed it:**
+
+```
+rewritten calls read: 60 of 105 (45 unread): correct 4, no-op 56, unsafe 0, wrong 0
+  R1: 0 read: correct 0, no-op 0, unsafe 0, wrong 0
+  R2: 60 read: correct 4, no-op 56, unsafe 0, wrong 0
+  (a call both rules rewrote counts once above and in both rules' lines)
+  dask: 6 read: correct 0, no-op 6, unsafe 0, wrong 0
+  imbalanced-learn: 2 read: correct 0, no-op 2, unsafe 0, wrong 0
+  langchain-community: 5 read: correct 4, no-op 1, unsafe 0, wrong 0
+  litellm: 3 read: correct 0, no-op 3, unsafe 0, wrong 0
+  sentry-sdk: 32 read: correct 0, no-op 32, unsafe 0, wrong 0
+  statsmodels: 12 read: correct 0, no-op 12, unsafe 0, wrong 0
+withheld calls read: 0 of 366 (366 unread): justified 0, not justified 0, nothing needed 0
+Reader A: rewritten 30 read: correct 4, no-op 26, unsafe 0, wrong 0; withheld 0 read: justified 0, not justified 0, nothing needed 0
+Reader B: rewritten 30 read: correct 0, no-op 30, unsafe 0, wrong 0; withheld 0 read: justified 0, not justified 0, nothing needed 0
+pins that add a warning under the new version: 0 of the 60 rewritten calls read: correct 0, no-op 0, unsafe 0, wrong 0 (counted beside the verdicts, never inside them)
+0 verdict(s) differ from the sheet's suggestion
+docs/eval/verdicts_41.csv: 60 row(s)
+```
+
+Every line came out as written. The 45 calls the first line calls unread
+are the 37 that were read in November (§41.6) and the 8 of the 68 that
+were not drawn (§41.8).
+
+**The mark of §41.8.** 60 read, 0 unsafe or wrong, where at most 3 were
+allowed: a pass. The pins stay in the default diff of 0.2.0.
+
+**What the reading shows, and what it does not.** Kind by kind, the
+verdicts are November's:
+
+```
+pin (the new default is None on all six)   Nov, in the 200     Dec, in the 60
+asyncpg direct_tls=False                   no-op 9             no-op 22
+typing-extensions closed=False             no-op 9             no-op 13
+pandas obj='Index'                         no-op 2             no-op 12
+pandas engine='python'                     no-op 2             no-op 6
+scikit-learn max_samples=1.0               no-op 4             no-op 2
+tqdm ascii=False                           correct 3, no-op 1  correct 4, no-op 1
+```
+
+So for these six kinds the place of a call did not change the verdict,
+which is what §41.7 says the reading can show. tqdm's two no-ops are the
+two calls without a total, a fact of the call itself, in November as
+now.
+
+With the 37 of November, 97 of the 105 calls that 0.2.0 rewrites on the
+86 runs are now read and 8 are not (asyncpg 4, pandas 3,
+typing-extensions 1, by §41.8's allocation): correct 7, no-op 90, unsafe
+0, wrong 0. The 7 are one pin, tqdm's `ascii=False` against 4.68.2, and
+each keeps a default its library took back as a mistake. So what 0.2.0
+still rewrites on these runs is, where it was read, edits that change
+nothing (90) and that one pin (7). §41.7's last paragraph stands.
+
+It does not show how the rule does on changes of other libraries
+(§41.7): the 60 are six kinds from five packages, all with a new default
+of None. And as in November every verdict follows its suggestion. What
+checks the suggestions is the blind reading, 60 of 60, and this time the
+first reader's note as well: it found what the suggestion had wrong and
+the blind reading, which ran nothing, did not see.
+
+**Known, added by this reading.** R2 cannot tell a default that was
+changed back on purpose from any other: it reads two signatures, not why
+they differ. tqdm's `ascii=False` is such a pin: it is on 9 of the 105
+calls, 7 with a bar and 2 without.
+
+**The script and its test (21 Dec).** scripts/eval_verdicts.py knew one
+split, November's. It now has two, each under a name (`SPLITS`):
+"19nov", the default, and "19dec", 1 to 30 the first reader's and 31 to
+60 the second's. `--split` chooses one on the command line, and
+`reader_of`, `read_sheet`, `summarise_readers` and `write_record` take
+the split as an argument that defaults to November's, so every call
+written before today does what it did. A number outside the split asked
+for is refused in words that give that split's range.
+
+The expected values went into scripts/test_eval_verdicts.py first
+(16:44; run then, the test stopped at the first new check, the script
+not yet having the name): five checks more, 16 in all. The code's first
+run gave 15. The check of the command line failed on the test's own way
+of catching what the script prints, the two print functions holding the
+output stream they were defined with; the check was changed to run the
+script as a command, its expected values as written, and the second run
+gave 16 (16:45).
+
+Then 18 guards were broken on purpose, one at a time: a span's end moved
+by one either way, the readers swapped, the default changed, each
+function and each line of `main` made to drop the split it is given, any
+name taken for a split, the refusal's range fixed at 230. 14 were caught
+by a check, 3 stopped the run and one went unnoticed:
+`summarise_readers` taking the readers' names from November's split,
+which no input shows because both splits name the same two readers. One
+check was extended with a split that names a single Reader C. With it 15
+are caught, 3 stop the run and none goes unnoticed, and the script
+restored passes.
+
+With no `--split`, on November's filled sheet, the changed script prints
+the count of 26 Nov line for line and writes the record's 230 rows to
+the letter, but for the four notes (#116, #129, #152, #198) where the
+record says Reader A and the working sheet has a name. On main at
+e97f3e0 with the two files changed, the eight test scripts give 70, 28,
+75, 50, 30, 9, 16 and 7 ok lines under Python 3.13.18, 3.12.3 and
+3.11.18 on Linux. .gitignore lets docs/eval/verdicts_41.csv through
+beside verdicts.csv.
+
+**The record.** docs/eval/verdicts_41.csv: 60 rows and the 19 columns of
+docs/eval/verdicts.csv; the first twelve digits of its sha256 are
+641d7710ba3a. It is a file of its own by the author's decision of 19
+Dec: verdicts.csv stays the record of the 230 calls of §38.18, which
+scripts/eval_locate_check.py reads as that. It was checked apart from
+the script that wrote it: the columns, the 60 rows, the numbers 1 to 60
+and the readers by the split; on the second reader's 30 his verdict, his
+note, the suggestion and the place as his file has them; on the first
+reader's 30 his verdict, his note, the suggestion, its reason and the
+place as his spreadsheet has them; the suggestion, its reason, the place
+and the rule line the cards' on all 60; the call, its place and its rule
+line the sheet of 11 Dec's on all 60; R2 alone on every row and no
+warning marked; 31 notes, 30 the first reader's and one the second's; no
+field holding a line break; the readers named Reader A and Reader B and
+in no other way.
+
+**Two commits, the code first,** as on 26 Nov: the script, its test and
+the .gitignore line; then the record and this part. One pull request
+holds both.
+
+**For the write-up (21 Dec), as counts.** On the ten sample packages,
+the 86 runs made again with 0.2.0 on 11 Dec: 105 calls rewritten (R1 1,
+R2 104), 366 withheld, 523 left to the user, 323 needing nothing. Of the
+105, 97 were read by the two readers under the criterion of 19 Nov, 37
+in November among the 200 and 60 in December: correct 7, no-op 90,
+unsafe 0, wrong 0; 8 unread. Three of the 97 add a warning under the new
+version, all three in November's 37. The 7 correct are one pin, which
+keeps a default its library withdrew. The December 60 passed the mark
+written before they were read, at most 3 unsafe or wrong, with none;
+counted as wrong, the four tqdm calls would have failed it by one. The
+60 are kinds the 200 already held, so they measure the place of a call
+and not the rule on other changes. No rate is given without its two
+counts.
+
+**Left for the release.** The README and docs/design.md still give
+0.1.0's figures (§41.11), and the table in docs/README.md names one
+record. They change with the tag v0.2.0, as the changelog's date and the
+install lines do.
