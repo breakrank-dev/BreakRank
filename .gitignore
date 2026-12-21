@@ -44,7 +44,9 @@ Thumbs.db
 logs/
 
 
-# The evaluation record is the one csv kept under docs (NOTES 38.18)
+# The evaluation records are the only csv files kept under docs: the 230
+# calls of NOTES 38.18 and the 60 of NOTES 41.12
 !docs/eval/verdicts.csv
+!docs/eval/verdicts_41.csv
 .vercel
 Project Content/

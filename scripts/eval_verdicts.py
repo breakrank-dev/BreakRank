@@ -4,6 +4,7 @@ counted as counts over counts, and written as the committed record.
 
     python scripts/eval_verdicts.py
     python scripts/eval_verdicts.py --sheet data/eval/sheet.csv --counts data/eval/counts.csv --record docs/eval/verdicts.csv
+    python scripts/eval_verdicts.py --split 19dec --sheet data/eval_strict/sheet.csv --counts data/eval_strict/counts.csv --record docs/eval/verdicts_41.csv
 
 Reads  data/eval/sheet.csv     scripts/eval_sheet.py's sheet with the
                                author's verdict (and note) filled in
@@ -25,13 +26,18 @@ counts in the tally of every rule whose line under it says the rule
 acted ("R1, pass by name:" or "R2, pin the old default:"), so a call
 both rules rewrote counts twice, said so in the summary.
 
-Two readers read the sheet, by its numbers (the split of 19 Nov, NOTES
-§38.18): 1 to 100 and 201 to 215 the first, 101 to 200 and 216 to 230
-the second. The record names the reader of every call and a number
-outside the split is refused. A pin that adds a warning under the new
-version is marked in the sheet's reason ("[ADDS A WARNING"); a warning
-alone does not change a verdict, so the record says which calls carry
-one and the summary counts them beside the verdicts, never inside.
+Two readers read a sheet, by its numbers, and each reading has a split
+of its own, fixed before it and named with --split. 19nov, the default
+(NOTES §38.18, the 230 calls drawn on 28 Oct): 1 to 100 and 201 to 215
+the first reader, 101 to 200 and 216 to 230 the second. 19dec (NOTES
+§41.12, the 60 calls of §41.8, recorded in docs/eval/verdicts_41.csv):
+1 to 30 the first, 31 to 60 the second. The record names the reader of
+every call and a number outside the split asked for is refused.
+
+A pin that adds a warning under the new version is marked in the
+sheet's reason ("[ADDS A WARNING"); a warning alone does not change a
+verdict, so the record says which calls carry one and the summary
+counts them beside the verdicts, never inside.
 """
 
 from __future__ import annotations
@@ -50,9 +56,14 @@ ACTED = {"R1": "R1, pass by name:", "R2": "R2, pin the old default:"}
 RECORD = ["id", "kind", "sample", "changed", "from", "to", "file", "line",
           "column", "confidence", "symbol", "rules", "rules_applied",
           "suggested", "reason", "adds_warning", "reader", "verdict", "note"]
-# the split of the reading by sheet number, fixed on 19 Nov (NOTES §38.18)
-READERS = (("Reader A", ((1, 100), (201, 215))),
-           ("Reader B", ((101, 200), (216, 230))))
+# the splits of the two readings by sheet number, each fixed before its
+# reading: 19 Nov for the 230 calls of NOTES §38.18, 19 Dec for the 60 of
+# §41.8 (§41.12). The first is the default.
+SPLITS = {"19nov": (("Reader A", ((1, 100), (201, 215))),
+                    ("Reader B", ((101, 200), (216, 230)))),
+          "19dec": (("Reader A", ((1, 30),)),
+                    ("Reader B", ((31, 60),)))}
+READERS = SPLITS["19nov"]
 WARNS = "[ADDS A WARNING"   # the sheet's mark in a reason
 
 
@@ -69,17 +80,18 @@ def valid(kind: str, verdict: str) -> bool:
     return normal(verdict) in WORDS.get(kind, ())
 
 
-def reader_of(call_id) -> str:
+def reader_of(call_id, readers=READERS) -> str:
     """Whose call it is by the split; a number outside it has no reader."""
     try:
         n = int(call_id)
     except (TypeError, ValueError):
         n = None
-    for name, spans in READERS:
+    for name, spans in readers:
         if n is not None and any(lo <= n <= hi for lo, hi in spans):
             return name
+    ends = [end for _, spans in readers for span in spans for end in span]
     raise SheetError(f"#{call_id} is outside the split of the reading "
-                     "(1 to 230): it has no reader")
+                     f"({min(ends)} to {max(ends)}): it has no reader")
 
 
 def adds_warning(row: dict) -> bool:
@@ -95,7 +107,7 @@ def rules_applied(row: dict) -> list[str]:
             and any(ln.startswith(start) for ln in lines)]
 
 
-def read_sheet(path: pathlib.Path) -> list[dict]:
+def read_sheet(path: pathlib.Path, readers=READERS) -> list[dict]:
     rows = []
     with path.open(encoding="utf-8", newline="") as f:
         for r in csv.DictReader(f):
@@ -109,7 +121,7 @@ def read_sheet(path: pathlib.Path) -> list[dict]:
                 raise SheetError(
                     f"#{r['id']} ({r['file']}:{r['line']}) has the verdict "
                     f"{word!r}, not one of {', '.join(WORDS[r['kind']])}")
-            reader_of(r["id"])
+            reader_of(r["id"], readers)
             r["verdict"] = normal(word)
             rows.append(r)
     return rows
@@ -143,11 +155,11 @@ def summarise(rows: list[dict], total_rewritten: int,
     return out
 
 
-def summarise_readers(rows: list[dict]) -> dict:
+def summarise_readers(rows: list[dict], readers=READERS) -> dict:
     """Each reader's counts, and the warnings beside the verdicts."""
     out = {"by_reader": {}}
-    for name, _ in READERS:
-        mine = [r for r in rows if reader_of(r["id"]) == name]
+    for name, _ in readers:
+        mine = [r for r in rows if reader_of(r["id"], readers) == name]
         wh = [r for r in mine if r["kind"] == "withheld"]
         out["by_reader"][name] = {
             "rewritten": _tally([r for r in mine
@@ -200,7 +212,8 @@ def print_summary(c: dict, out=sys.stdout) -> None:
           f"{wh['nothing needed']}", file=out)
 
 
-def write_record(rows: list[dict], path: pathlib.Path) -> None:
+def write_record(rows: list[dict], path: pathlib.Path,
+                 readers=READERS) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=RECORD)
@@ -209,7 +222,7 @@ def write_record(rows: list[dict], path: pathlib.Path) -> None:
             w.writerow({**{k: r.get(k, "") for k in RECORD},
                         "rules_applied": "+".join(rules_applied(r)),
                         "adds_warning": "yes" if adds_warning(r) else "",
-                        "reader": reader_of(r["id"])})
+                        "reader": reader_of(r["id"], readers)})
 
 
 def totals(counts_csv: pathlib.Path) -> tuple[int, int]:
@@ -229,17 +242,22 @@ def main(argv=None) -> int:
                     default=pathlib.Path("data/eval/counts.csv"))
     ap.add_argument("--record", type=pathlib.Path,
                     default=pathlib.Path("docs/eval/verdicts.csv"))
+    ap.add_argument("--split", choices=sorted(SPLITS), default="19nov",
+                    help="the split of the reading by sheet number: 19nov "
+                         "for the 230 calls of §38.18 (the default), 19dec "
+                         "for the 60 of §41.8")
     args = ap.parse_args(argv)
+    readers = SPLITS[args.split]
     try:
-        rows = read_sheet(args.sheet)
+        rows = read_sheet(args.sheet, readers)
     except SheetError as e:
         print(e, file=sys.stderr)
         return 2
     rw, wh = totals(args.counts)
     c = summarise(rows, rw, wh)
     print_summary(c)
-    print_readers(summarise_readers(rows))
-    write_record(rows, args.record)
+    print_readers(summarise_readers(rows, readers))
+    write_record(rows, args.record, readers)
     overruled = [r for r in rows
                  if r.get("suggested")
                  and normal(r["suggested"]) != r["verdict"]]
