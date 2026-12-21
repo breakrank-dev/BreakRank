@@ -40,11 +40,39 @@ withheld 1 read (justified 1). Warnings: 3 of the 4 rewritten calls
 read add one, no-op 2 and unsafe 1. The record's rows carry reader,
 reason and adds_warning ("yes" or empty). A sheet with call 231 is
 refused with its number. 5 checks more, 11 in all.
+
+Since 21 Dec the script reads a second sheet as well, the 60 calls of
+NOTES §41.8, and that reading has a split of its own (§41.12).
+Expected, written BEFORE that code ran. A split has a name: "19nov" is
+the one above and the default, so every check above runs as it did;
+under "19dec" sheet numbers 1 and 30 are Reader A's, 31 and 60 Reader
+B's, and 0, 61 and 101 nobody's, refused by number in words that give
+that split's own range (1 to 60, where the first split's give 1 to
+230). Number 31 is Reader A's under the first split and Reader B's
+under the second. A third sheet of three read calls, all rewritten:
+  30 no-op     (Reader A under either split)
+  31 correct   (Reader B under the second split, Reader A under the first)
+  60 no-op     (the same)
+By reader under the second split: Reader A rewritten 1 read (no-op 1),
+Reader B rewritten 2 read (correct 1, no-op 1), no withheld call and no
+warning; under the first, Reader A 3 read and Reader B none. The record
+written under the second split names Reader A, Reader B, Reader B;
+under the first, Reader A three times. With call 61 added the sheet is
+refused with its number under the second split and read under the
+first. On the command line `--split 19dec` gives the second split's
+lines and record and no `--split` the first's; a sheet with call 61
+under `--split 19dec` ends with exit code 2 and no record; and a split
+nobody fixed (`--split 19jan`) is refused before anything is read,
+exit code 2 and no record again. 5 checks more, 16 in all. (Added
+after the code, when one guard broken on purpose went unnoticed: the
+counts by reader carry the names of the split they are given, so a
+split that names one Reader C for 1 to 60 gives Reader C's line alone.)
 """
 
 import csv
 import io
 import pathlib
+import subprocess
 import sys
 import tempfile
 
@@ -255,6 +283,142 @@ def main() -> None:
                 ("102", "Reader B", "yes", True), ("103", "Reader B", "", False),
                 ("215", "Reader A", "", False), ("216", "Reader B", "", False)],
                True))
+
+        print("\nA SECOND SPLIT, FOR THE 60 CALLS OF §41.8 (21 Dec)")
+
+        dec = ev.SPLITS["19dec"]
+
+        def refusal(i, readers=None):
+            try:
+                if readers is None:
+                    ev.reader_of(i)
+                else:
+                    ev.reader_of(i, readers)
+            except ev.SheetError as e:
+                return str(e)
+            return ""
+
+        check("under the split of 19 Dec 1 and 30 are the first reader's, 31 "
+              "and 60 the second's; 0, 61 and 101 have none and are refused "
+              "by number, in words that give that split's own range",
+              ([ev.reader_of(i, dec) for i in (1, 30, 31, 60, "31")],
+               [(f"#{i}" in refusal(i, dec), "(1 to 60)" in refusal(i, dec))
+                for i in (0, 61, 101)],
+               "(1 to 230)" in refusal(231), "(1 to 230)" in refusal(61, dec)),
+              (["Reader A", "Reader A", "Reader B", "Reader B", "Reader B"],
+               [(True, True)] * 3, True, False))
+        check("a split has a name and the default is 19 Nov's: the same "
+              "number has one reader under each split",
+              (sorted(ev.SPLITS), ev.READERS == ev.SPLITS["19nov"],
+               ev.reader_of(31), ev.reader_of(31, dec),
+               ev.reader_of(101), refusal(101)),
+              (["19dec", "19nov"], True, "Reader A", "Reader B",
+               "Reader B", ""))
+        three = [row(30, "rewritten", "pa", "x", R2, "no-op"),
+                 row(31, "rewritten", "pa", "x", R2, "correct"),
+                 row(60, "rewritten", "pb", "y", R2, "no-op")]
+        sheet3 = tmp / "sheet3.csv"
+        write(three, sheet3)
+        rows3 = ev.read_sheet(sheet3, dec)
+        none_withheld = {"read": 0, "justified": 0, "not justified": 0,
+                         "nothing needed": 0}
+        no_warning = {"read": 3, "adding": 0, "correct": 0, "no-op": 0,
+                      "unsafe": 0, "wrong": 0}
+        out3 = io.StringIO()
+        ev.print_readers(ev.summarise_readers(rows3, dec), out3)
+        text3 = out3.getvalue()
+        check("the counts by reader follow the split asked for: one call "
+              "the first reader's and two the second's under 19 Dec, all "
+              "three the first reader's under 19 Nov",
+              (ev.summarise_readers(rows3, dec),
+               ev.summarise_readers(ev.read_sheet(sheet3)),
+               "Reader A: rewritten 1 read: correct 0, no-op 1, unsafe 0, "
+               "wrong 0" in text3,
+               "Reader B: rewritten 2 read: correct 1, no-op 1, unsafe 0, "
+               "wrong 0" in text3,
+               list(ev.summarise_readers(
+                   rows3, (("Reader C", ((1, 60),)),))["by_reader"])),
+              ({"by_reader": {
+                  "Reader A": {
+                      "rewritten": {"read": 1, "correct": 0, "no-op": 1,
+                                    "unsafe": 0, "wrong": 0},
+                      "withheld": none_withheld},
+                  "Reader B": {
+                      "rewritten": {"read": 2, "correct": 1, "no-op": 1,
+                                    "unsafe": 0, "wrong": 0},
+                      "withheld": none_withheld}},
+                "warnings": no_warning},
+               {"by_reader": {
+                   "Reader A": {
+                       "rewritten": {"read": 3, "correct": 1, "no-op": 2,
+                                     "unsafe": 0, "wrong": 0},
+                       "withheld": none_withheld},
+                   "Reader B": {
+                       "rewritten": {"read": 0, "correct": 0, "no-op": 0,
+                                     "unsafe": 0, "wrong": 0},
+                       "withheld": none_withheld}},
+                "warnings": no_warning},
+               True, True, ["Reader C"]))
+
+        def readers_in(path):
+            with path.open(encoding="utf-8", newline="") as f:
+                return [(r["id"], r["reader"]) for r in csv.DictReader(f)]
+
+        record3, record3_nov = tmp / "verdicts3.csv", tmp / "verdicts3n.csv"
+        ev.write_record(rows3, record3, dec)
+        ev.write_record(ev.read_sheet(sheet3), record3_nov)
+        outside3 = tmp / "outside3.csv"
+        write(three + [row(61, "rewritten", "pa", "x", R2, "no-op")], outside3)
+        try:
+            ev.read_sheet(outside3, dec)
+            no_reader3 = ""
+        except ev.SheetError as e:
+            no_reader3 = str(e)
+        check("the record names the reader the split asked for gives; call "
+              "61 is refused with its number under 19 Dec and read under "
+              "19 Nov",
+              (readers_in(record3), readers_in(record3_nov),
+               "#61" in no_reader3, len(ev.read_sheet(outside3))),
+              ([("30", "Reader A"), ("31", "Reader B"), ("60", "Reader B")],
+               [("30", "Reader A"), ("31", "Reader A"), ("60", "Reader A")],
+               True, 4))
+        counts3 = tmp / "counts3.csv"
+        counts3.write_text("rewritten,withheld\n5,2\n", encoding="utf-8")
+
+        def run(*argv):
+            done = subprocess.run(
+                [sys.executable, ev.__file__] + [str(a) for a in argv],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, universal_newlines=True)
+            return done.returncode, done.stdout, done.stderr
+
+        cli_dec, cli_nov = tmp / "cli_dec.csv", tmp / "cli_nov.csv"
+        cli_out, cli_bad = tmp / "cli_out.csv", tmp / "cli_bad.csv"
+        common = ("--sheet", sheet3, "--counts", counts3)
+        code_dec, said_dec, _ = run("--split", "19dec", *common,
+                                    "--record", cli_dec)
+        code_nov, said_nov, _ = run(*common, "--record", cli_nov)
+        code_out, _, err_out = run("--split", "19dec", "--sheet", outside3,
+                                   "--counts", counts3, "--record", cli_out)
+        code_bad, _, _ = run("--split", "19jan", *common,
+                             "--record", cli_bad)
+        check("on the command line --split 19dec gives the second split's "
+              "lines and record and no --split the first's; a call outside "
+              "the split, and a split nobody fixed, end with exit code 2 "
+              "and no record",
+              ((code_dec, "rewritten calls read: 3 of 5 (2 unread)" in said_dec,
+                "Reader B: rewritten 2 read: correct 1, no-op 1" in said_dec,
+                readers_in(cli_dec)),
+               (code_nov, "Reader A: rewritten 3 read: correct 1, no-op 2"
+                in said_nov, readers_in(cli_nov)),
+               (code_out, "#61" in err_out, cli_out.exists()),
+               (code_bad, cli_bad.exists())),
+              ((0, True, True,
+                [("30", "Reader A"), ("31", "Reader B"), ("60", "Reader B")]),
+               (0, True,
+                [("30", "Reader A"), ("31", "Reader A"), ("60", "Reader A")]),
+               (2, True, False),
+               (2, False)))
 
     print("\n" + "=" * 60)
     if failures:
