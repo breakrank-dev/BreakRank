@@ -7,7 +7,7 @@ request's code and posts the result as one comment: which packages your code
 is affected by, the fixer's report, and the edits it proposes as a diff.
 
 It is released with the repository's version tags. Pin it to a tag such as
-`v0.1.1`, never to `main` or a branch. What was tried on GitHub is under
+`v0.2.0`, never to `main` or a branch. What was tried on GitHub is under
 "Tested" at the end.
 
 ## What it does
@@ -112,7 +112,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - uses: breakrank-dev/BreakRank/bot@v0.1.1
+      - uses: breakrank-dev/BreakRank/bot@v0.2.0
 ```
 
 The tag is fixed: it is never moved, so the same workflow always runs the same code.
@@ -133,7 +133,7 @@ All optional.
 For example:
 
 ```yaml
-      - uses: breakrank-dev/BreakRank/bot@v0.1.1
+      - uses: breakrank-dev/BreakRank/bot@v0.2.0
         with:
           requirements-glob: "**/requirements*.txt, requirements/*.txt"
           python-version: "3.11"

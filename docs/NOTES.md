@@ -12184,3 +12184,57 @@ counts.
 0.1.0's figures (§41.11), and the table in docs/README.md names one
 record. They change with the tag v0.2.0, as the changelog's date and the
 install lines do.
+
+### 41.13 The second reader's answers, and what 0.2.0 says (21 Dec)
+
+The pull request that carries §41.12 (#48, opened on 21 Dec) asked two
+questions of its review. The second reader's answers came the same
+evening, in a message that the first reader passed on at 22:21. This
+part goes by that message.
+
+**The four tqdm calls.** He agrees with correct. His reasons: the
+criterion was fixed on 19 Nov, before these calls were read; under it
+the pin does on 4.68.2 what the call did on 4.68.1; to call the four
+wrong now would be to change the rule after seeing the count; and
+November graded the same pin the same way (#90, #92, #93). So both
+readers hold the four correct, and the pass of §41.12 stands. The record
+keeps the four as Reader A's verdicts: his agreement is on how the
+criterion applies, and it is not counted as a second reading of the
+calls.
+
+**The record as a second file.** Fine with him.
+
+**His condition.** Because the pass depends on that reading, he asked
+that the limit be stated plainly in the release notes of 0.2.0 and in
+docs/design.md: R2 cannot tell an intended change of a default from one
+in which the library takes back its own mistake (tqdm 4.68.2, its issue
+1760), and there the pin keeps the mistaken behaviour. He also asked for
+a roadmap item to flag or skip such pins. Both are in the release, as
+the next paragraph says.
+
+**What the release says (prepared on 21 Dec).** The entry for 0.2.0 in
+CHANGELOG.md gets its date, the count of the reading (of the 105
+rewrites, 97 read by hand: 90 no-op, 7 correct, none unsafe or wrong)
+and the limit in the words above, with the note that all 7 correct
+rewrites are that one pin. The results table of README.md gets a row for
+0.2 beside the row of 0.1 (200 of 643 read: 6 correct, 164 no-op, 19
+unsafe, 11 wrong). Its limitation on `breakrank-fix` is rewritten with
+the counts of 0.2.0 and the limit. Its roadmap drops the stricter rule,
+which is done, keeps the exit code for unreadable files, and gains a
+check that flags or skips a pin when the new default is a return to an
+earlier one. docs/design.md says what 0.2.0 changed, gives the same
+counts and the limit, and says that the four such calls among the 60,
+counted as wrong, would have missed the mark by one. docs/README.md
+lists the second record. The pins move from v0.1.1 to v0.2.0 in
+README.md, bot/README.md, the bot's comment and the website's install
+line, seven places in all.
+
+**Why such a pin could be told apart.** tqdm's default for `ascii` was
+None in 4.67.3, False in 4.68.0 and 4.68.1, and None again in 4.68.2
+(the rule lines of #88 and #90 in docs/eval/verdicts.csv). The new
+default is a return to an earlier one. A rule that looked one change
+further back could see that and leave the call to the user. None is
+built: it is the roadmap's item.
+
+**Still to do.** The tag v0.2.0, on main once the release's pull request
+is merged.

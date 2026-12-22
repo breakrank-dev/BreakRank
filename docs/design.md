@@ -3,7 +3,8 @@
 This page explains why BreakRank exists, the trade-offs behind its design,
 the feedback that shaped it and what testing taught. Every number here comes
 from the [research notebook](NOTES.md), the migrations in `db/migrations/`
-or the evaluation record in [eval/verdicts.csv](eval/verdicts.csv).
+or the evaluation records in [eval/verdicts.csv](eval/verdicts.csv) and
+[eval/verdicts_41.csv](eval/verdicts_41.csv).
 
 ## Why this problem
 
@@ -85,8 +86,26 @@ The fixer was evaluated on 10 open-source projects, and two readers read 230
 of its calls by hand. In all 230, the tool had named the right library
 function. Of the 200 rewrites read, 6 were correct, 164 changed nothing, 19
 changed the meaning of the call and 11 would fail under the new version.
-Because of these numbers, a stricter rule for rewriting changed defaults is
-planned.
+
+Because of these numbers, version 0.2.0 has a stricter rule for rewriting
+changed defaults. It pins an old default only when the call relied on that
+value, the new default is a plain value too and the two differ, and it pins
+all of a call's changed defaults or none. On the same projects it rewrites
+105 calls where the first version rewrote 643. Most of the others are left
+to the user, with the old and the new default listed. The two readers read
+97 of the 105 by hand: 90 change nothing, 7 are correct, and none is unsafe
+or wrong. For the last 60 of them the pass mark, at most 3 unsafe or wrong,
+was written down before they were read.
+
+One limit remains, and the pass rests on how it is read. All 7 correct
+rewrites are one pin: tqdm's `ascii=False` against 4.68.2. The rule cannot
+tell an intended change of a default from one in which the library takes
+back its own mistake (tqdm 4.68.2, its issue 1760), and there the pin keeps
+the mistaken behaviour. Under the criterion, which was fixed before the
+reading, that is correct: the edited call does what the call did before the
+upgrade. Counted as wrong, the four such calls among the last 60 would have
+missed the mark by one. The research notebook (section 41.12) sets out both
+readings. A check that flags or skips such a pin is on the roadmap.
 
 ### 2. Why LambdaRank, what else was tried, and what are the other models' metrics?
 
