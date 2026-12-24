@@ -76,6 +76,33 @@ def get_top_packages(limit: int = 2000, use_cache: bool = True) -> list[dict]:
     ]
 
 
+# The list the ingest runs on. Its own first lines say where it comes from.
+FIXED_LIST = pathlib.Path(__file__).with_name("top_packages.txt")
+
+
+def get_fixed_packages(limit: int | None = None) -> list[dict]:
+    """
+    Return the first `limit` packages of the list kept in the repository,
+    rank 1 first, or all of them when no limit is given.
+
+    Each item looks like:
+        {"name": "boto3", "rank": 1}
+
+    The ingest (run_ingest.py) uses this list and not get_top_packages().
+    The live list changes every month, so two runs a month apart would
+    work on different packages and give one package two different ranks.
+    The usage scan keeps get_top_packages(): it asks who uses a symbol
+    today, and for that the current list is the right one.
+    """
+    lines = FIXED_LIST.read_text(encoding="utf-8").splitlines()
+    names = [line.strip() for line in lines]
+    names = [n for n in names if n and not n.startswith("#")]
+    if limit is not None and not 1 <= limit <= len(names):
+        raise ValueError(f"the fixed list holds {len(names)} packages; "
+                         f"{limit} were asked for")
+    return [{"name": n, "rank": i + 1} for i, n in enumerate(names[:limit])]
+
+
 if __name__ == "__main__":
     packages = get_top_packages(2000)
 
