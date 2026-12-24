@@ -12238,3 +12238,117 @@ built: it is the roadmap's item.
 
 **Still to do.** The tag v0.2.0, on main once the release's pull request
 is merged.
+
+## 42. The ingest, prepared for runs on another machine (24 Dec)
+
+v0.2.0 is tagged (24 Dec, on aa4b00a). The next work is on the data. The
+149 packages of §20 are to be run again, together with the other 351, in
+one run on a larger Linux machine, and after that new releases are to
+come in every night. The order was agreed on 24 Dec: the ingest is
+changed first, then the one catch-up run, then the nightly job. The
+holdout of §22 stays sealed, and stays the set it is: 4,873 rows in 191
+upgrades, fingerprint 9b524ece19cf (§33.3). No new run may change it.
+
+This section is written in parts, one for each pull request.
+
+### 42.1 A fixed list, one process per package, its own folder (24 Dec)
+
+**What stood in the way.** Three things in ml/ingest/run_ingest.py.
+
+- The packages. A run took the first N names of the live list of the
+  most-downloaded packages (hugovk/top-pypi-packages), or of the copy of
+  it in data/ where there was one. The copy is on one machine. Any other
+  machine would download the list of that month: other packages, and
+  other ranks for the same package.
+- The pool. The packages ran in a shared pool of worker processes. When
+  the system kills a worker, Python marks the pool broken and every
+  package still in it fails. That is the `BrokenProcessPool` of §20's
+  149 packages. scripts/ingest_resilient.py already ran each package in
+  a process of its own, for XProtect on the Mac (§18), but as a second
+  script, with the window set to 10 releases where the dataset uses 6.
+- The folder. Every run wrote to data/, and `--restart` deleted
+  changes.csv, releases.csv, failures.csv, packages.csv and done.txt
+  there. On the first machine data/ is the frozen dataset: the files the
+  published data file was built from, and the sealed holdout.
+
+**The list.** ml/ingest/top_packages.txt holds 500 names, one on a line,
+in rank order: the first 500 of the monthly list of 1 Sep 2026 (its
+last_update is 2026-09-01 06:34:08). That this is the list the dataset
+was made from was checked. The published data file,
+fixer/data/breakrank.sqlite, holds 351 packages with their ranks, 1 to
+353 without 225 and 348. All 351 have the same rank in the list of 1
+Sep. In the lists of 1 Jul, 1 Aug, 1 Oct and 1 Nov, 17, 24, 19 and 11 of
+them do. Ranks 225 and 348 are transformers and weaviate-client.
+run_ingest.py reads the file (`get_fixed_packages`) and no longer the
+live list. The usage scan keeps the live list, because it asks who uses
+a symbol today.
+
+**One process per package.** run_ingest.py starts a process for each
+package, in a session of its own, `--workers` of them at a time. A child
+writes its result to a file, and the parent alone writes the run's
+files. When a child is killed the run goes on. The package runs once
+more after all the others, with nothing beside it. Killed again, it is a
+failure row, stage `killed`, with the signal's number, and it is marked
+done. A package past its limit is `timeout`, as before; the parent also
+stops a child that outlives its own alarm by 120 seconds. Ctrl-C stops
+the children too. scripts/ingest_resilient.py is removed. The list of
+packages left out for XProtect (transformers) now applies on a Mac only.
+Until now a Linux run left transformers out unless BREAKRANK_NO_SKIP was
+set.
+
+**A folder of its own.** `--out` names the folder a run writes to;
+without it, data/. Before anything is written or deleted the folder is
+refused if it holds holdout.csv or holdout_manifest.csv, or a
+changes.csv, releases.csv, packages.csv or usage.csv whose sha256 the
+published data file names as its source. `--restart` is refused in the
+same way.
+
+**One release, one row, in any folder.** griffe begins each explanation
+with the file the change was found in, and that path began with
+data/sdists/, where the source was unpacked. With `--out` it would begin
+with the run's folder, and griffe writes a path below the working
+directory relative to it. The stored explanation now names the unpack
+folder as data/sdists in every run, as all earlier rows do. Nothing
+downstream reads that part: ml/db.py strips it before the site shows the
+sentence.
+
+**Tested without network.** scripts/test_ingest_run.py, 45 checks. Its
+children are stand-ins: fine, killed once, killed always, killed with
+source left behind, ended with an error, stopped by their own alarm, or
+never ending. One case interrupts a run and looks for children left
+alive. Then 30 guards were broken one at a time in a copy of the code.
+28 failed a check, 2 stopped the script with an error, none went
+unnoticed.
+
+**Run for real (24 Dec, Linux, 2 cores, 8,023 MB, Python 3.12.3, griffe
+2.5.0).** The runner of aa4b00a and the new one, on the same packages.
+
+- The first 40. changes.csv 965 rows, releases.csv 262, packages.csv 40,
+  failures.csv 5 (numpy, griffe's CyclicAliasError), done.txt 40: the
+  same rows from both. Before the explanation was changed the 965 rows
+  differed in that column and in no other.
+- The first 150, side by side, one worker each. The old runner's worker
+  is one process for the whole run, and it grew: 3,778 MB with 94
+  packages done, 5,219 MB with 105 done. On the 106th, scipy, the kernel
+  killed it for lack of memory. The pool was broken, and scipy and the
+  44 packages after it failed, as in §20. The new runner went through
+  all 150 with no child killed: 5,330 rows in 90 packages, 989 releases,
+  11 failures (griffe, in multiprocess, numpy and sniffio). 3,688 of the
+  rows, in 21 packages, belong to the 45 packages the old run lost. For
+  the 105 packages the old run finished, both give the same rows: 1,642
+  changes, 691 releases, 105 packages, 6 failures.
+- Why the new children are not killed there: each starts empty. Run
+  alone, the child's largest resident memory was 1,092 MB for pandas,
+  1,046 for scipy, 827 for sqlalchemy, 636 for numpy and 300 for
+  botocore.
+- A kill. In a run of the first 12 packages the child at work on
+  setuptools was killed from outside with signal 9. The run went on, ran
+  setuptools again at the end, and gave the rows those 12 packages have
+  in the run of 40: 76 changes, 83 releases, 12 packages.
+
+**What this does not show.** No child of the new runner was killed by
+the kernel: that kill was sent by hand. Nothing was run on macOS when
+this was written. The time of a full run is not known: 150 packages took
+12 minutes 45 seconds with one worker, beside the other run. The window
+is still the last 6 releases as of the day of the run (§15.4), so a run
+today does not give September's rows. That is the next part.
