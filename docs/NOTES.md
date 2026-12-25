@@ -12656,3 +12656,12 @@ runs out of one folder. When the data file is built anew from new files,
 its manifest no longer names the old ones, and then only the holdout's
 two files mark an old folder. The time of a run of all 500 is not known.
 The window is still the last 6 releases as of the day of the run.
+
+### 42.3 The 67 checks on the first machine (25 Dec)
+
+scripts/test_ingest_run.py was run once on the first machine on 25 Dec,
+in the foreground, from the repository root, at f1aa5bc, the third
+commit of this branch: 67 checks of 67 in 23 seconds (macOS 27.0.1,
+Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5). The real data/ was
+refused again, for the same six reasons as in 42.2. No ingest was run on
+that machine.
