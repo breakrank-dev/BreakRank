@@ -18,7 +18,7 @@ import pathlib
 
 import httpx
 
-# The dataset is a nightly dump of PyPI download counts, published by hugovk.
+# The dataset is a monthly dump of PyPI download counts, published by hugovk.
 # Two URLs for the same file. The first is the official home; the second is the
 # raw file in the GitHub repo behind it. Some networks block one but not the
 # other, so we try them in order.
@@ -91,8 +91,8 @@ def get_fixed_packages(limit: int | None = None) -> list[dict]:
     The ingest (run_ingest.py) uses this list and not get_top_packages().
     The live list changes every month, so two runs a month apart would
     work on different packages and give one package two different ranks.
-    The usage scan keeps get_top_packages(): it asks who uses a symbol
-    today, and for that the current list is the right one.
+    The usage scan keeps get_top_packages(), which reads the copy in
+    data/ when there is one and the live list only when there is none.
     """
     lines = FIXED_LIST.read_text(encoding="utf-8").splitlines()
     names = [line.strip() for line in lines]
