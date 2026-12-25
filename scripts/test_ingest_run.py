@@ -5,9 +5,9 @@ given, never into the frozen dataset, and with no child left behind?
 
     python scripts/test_ingest_run.py
 
-No network. The children here are stand-ins: small programs that take
-the same eight arguments as the real child (run_ingest.WORKER) and then
-do one thing each, by the package's name:
+No network. The children here are stand-ins, except in case 7: small
+programs that take the same eight arguments as the real child
+(run_ingest.WORKER) and then do one thing each, by the package's name:
   ok-*          one row, one release, the package's metadata
   kill-always   kills itself, every time
   kill-once     kills itself the first time and is fine the second
@@ -38,30 +38,41 @@ What is expected:
                try had nothing running beside it, what the child that
                ended with an error printed is shown, and Ctrl-C,
                SIGTERM and SIGHUP are afterwards handled as before.
+               They are also left as they were by a run that cannot
+               make its temp folder.
   the command  more packages than the list holds are refused. main()
                on three packages writes them; run again it has nothing
-               to do and changes no file; with --restart it writes them
-               again. On a Mac the blocked package is recorded as
-               skipped and never started; on Linux it runs.
-  the refusal  a folder with the holdout's manifest, and a folder whose
-               changes.csv is the one a data file names as its source,
-               are refused before anything is written or deleted, with
-               --restart too, and by run() as well as by the command.
-               Each of the six conditions is a reason by itself:
-               holdout.csv or holdout_manifest.csv being there, and
-               changes.csv, releases.csv, packages.csv or usage.csv
-               having the sha256 the data file names. A folder of its
-               own is free; a changes.csv with an older header is
-               refused. A data file that is missing or cannot be read
-               is told apart from one that names nothing, and the
-               command says so. process_package has no default folder.
-               The command is called here with stand-in children, so
-               that a refusal that failed could not start an ingest.
+               to do and changes no file, also when the folder is typed
+               through one that does not exist (cmd/new/..); with
+               --restart it writes them again. On a Mac the blocked
+               package is recorded as skipped and never started; on
+               Linux it runs.
+  the refusal  a folder with the holdout's manifest is refused before
+               anything is written or deleted: by the command, with
+               --restart too, and by run(). It is refused as well when
+               it is typed through a folder that does not exist yet
+               (frozen/new/..), and that folder is not made. A folder
+               whose changes.csv is the one a data file names as its
+               source is a reason for frozen_reasons(), with the
+               test's own data file. Each of the six conditions is a
+               reason by itself: holdout.csv or holdout_manifest.csv
+               being there, and changes.csv, releases.csv,
+               packages.csv or usage.csv having the sha256 the data
+               file names. A folder of its own is free; a changes.csv
+               with an older header is refused. A data file that is
+               missing or cannot be read is told apart from one that
+               names no file, and the command says so.
+               process_package has no default folder. The command is
+               never called here with the real child: the test's own
+               call of it refuses to, so that a refusal that failed
+               could not start an ingest.
   the row      one package of two tiny versions, unpacked under a folder
-               that is not data/sdists: the row's explanation still
-               starts with data/sdists/, the unpacked source is deleted,
-               no folder named data appears, and the working directory
-               is afterwards where it was. The row is the same when the
+               that is not data/sdists and is not there yet: the row's
+               explanation still starts with data/sdists/, the unpacked
+               source is deleted, no folder named data appears, and the
+               working directory is afterwards where it was. A folder
+               that a killed try of the package left is in no one's
+               way. The row is the same when the
                run is started outside its folder, when the folder is
                reached through a link, with .. in its path, and from
                inside the unpack folder. A namespace package that loses
@@ -71,24 +82,44 @@ What is expected:
                the package's folder is not taken for that module. Only
                a path that lies in the unpack folder is rewritten.
   stopping     no child outlives the run. A run with two children that
-               never end is stopped with Ctrl-C (twice), with SIGTERM
-               and with SIGHUP: each time it ends within seconds, says
-               so, reports that it was stopped, leaves no child
-               running, and has marked the package that had finished
-               done and the two that ran not. Ctrl-C while a second try
-               runs stops that child too. Stopped while a killed
-               package waits for its second try, the run ends and does
-               not mark that package done. A SIGHUP that was being
-               ignored when the run began, as under nohup, does not
-               stop it. A run that fails itself while it writes ends
-               with that error, at once, and leaves no child. run_child
-               interrupted where it waits stops its child first. A run
-               that is killed outright can stop nothing: its children
-               notice within seconds, delete what they unpacked and
-               end. kill_group sends nothing to a child that has ended.
-               The command says that its run was stopped and ends with
-               code 130. At its end the test stops any stand-in that is
-               still running, so a failed case leaves none behind.
+               never end is stopped with Ctrl-C (twice, 0.05 seconds
+               apart), with SIGTERM and with SIGHUP: each time it ends
+               within seconds, says so, reports that it was stopped,
+               leaves no child running, has marked the package that had
+               finished done and the two that ran not, has started no
+               child for the fourth, and has put the three signals back.
+               The same when the run's output is gone at that moment: a
+               pipe whose reader has ended (as with | tee after Ctrl-C)
+               and a terminal that was closed. The run can then not say
+               that it was stopped, and still stops its children and
+               returns that it was. Ctrl-C while a second try runs
+               stops that child too. Stopped while a killed package
+               waits for its second try, the run ends, does not mark
+               that package done and does not hand it to the pool
+               again. A SIGHUP that was being ignored when the run
+               began, as under nohup, does not stop it. A run that
+               fails itself while it writes ends with that error, at
+               once, and leaves no child; so does a run whose pool
+               cannot take a second package. run_child interrupted
+               where it waits stops its child first. A run that is
+               killed outright can stop nothing: its children notice
+               within seconds, delete what they unpacked and end.
+               kill_group sends nothing to a child that has ended. The
+               command, stopped with SIGTERM, says that its run was
+               stopped and ends with code 130; with its output gone it
+               ends with another code that is not 0. At its end the
+               test stops every run and stand-in that is still going,
+               and counts that as a failure.
+  the real     the text of the real child (run_ingest.WORKER) is started
+  child        as a run starts it, in a pretend repository where the two
+               functions that use the network are replaced by an unpack
+               of two tiny versions, and with the folder for the source
+               named relative to the working directory. It gives the
+               row, was told which process started it, worked in the
+               package's own folder and had no entry for the working
+               directory on its import path. When the process that
+               started it is killed outright, it ends by itself within
+               seconds and deletes what it had unpacked.
 
 The stand-ins take two more names for the stopping cases:
   kill-then-stuck  kills itself the first time, never ends the second
@@ -102,8 +133,10 @@ import errno
 import hashlib
 import inspect
 import io
+import json
 import os
 import pathlib
+import pty
 import signal
 import sqlite3
 import subprocess
@@ -233,6 +266,12 @@ def column(path, name):
     return [r[name] for r in table(path)]
 
 
+def contents(folder):
+    """What a folder holds: each file's bytes, and "a folder" for a folder."""
+    return {p.name: p.read_bytes() if p.is_file() else "a folder"
+            for p in folder.iterdir()}
+
+
 def quiet(fn, *args, **kw):
     """Call fn with its printing swallowed. Returns (result, what it printed)."""
     out = io.StringIO()
@@ -243,6 +282,11 @@ def quiet(fn, *args, **kw):
 
 def run_main(argv):
     """main() with these arguments. Returns (exit message or None, printed)."""
+    if ri.WORKER is not STAND_IN:
+        # Whatever a case lets through or gets wrong, the command is not
+        # to start an ingest from here.
+        raise RuntimeError("the test calls the command with stand-in "
+                           "children only")
     old = sys.argv
     sys.argv = ["run_ingest.py"] + argv
     out = io.StringIO()
@@ -364,24 +408,41 @@ def case_run(tmp):
     check("each second try had nothing running beside it",
           lines(files.out / "beside.log"),
           ["kill-always:", "kill-once:", "kill-dirty:"])
-    check("the source a killed child left is gone, and no child is running",
-          ((files.sdists / "kill-dirty").exists(), len(ri._children)),
-          (False, 0))
+    check("the source a killed child left is gone, the run knows of no "
+          "child any more, and none of the eleven processes is alive",
+          ((files.sdists / "kill-dirty").exists(), len(ri._children),
+           len(pids_of(files.out)), none_alive(pids_of(files.out))),
+          (False, 0, 11, True))
     check("the parent wrote its five files and nothing else",
           sorted(p.name for p in files.out.iterdir()
                  if p.suffix not in (".log", ".flag")
                  and p.name not in ("sdists", "running")),
           ["changes.csv", "done.txt", "failures.csv", "packages.csv",
            "releases.csv"])
-    check("every child is told which process started it; the real child "
-          "watches for it and imports nothing from the working directory",
-          (set(lines(files.out / "parents.log")), counts["interrupted"],
-           "watch_parent(int(sys.argv[8]), sdists / name)" in ri.WORKER,
-           'sys.path[:] = [sys.argv[1]] + [p for p in sys.path '
-           'if p not in ("", ".")]' in ri.WORKER),
-          ({str(os.getpid())}, False, True, True))
+    check("every child is told which process started it, and the run "
+          "does not report that it was stopped",
+          (set(lines(files.out / "parents.log")), counts["interrupted"]),
+          ({str(os.getpid())}, False))
     check("the run leaves Ctrl-C, SIGTERM and SIGHUP as it found them",
           [signal.getsignal(sig) for sig in three], handlers)
+
+    def no_room(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    real_temp, ri.tempfile.TemporaryDirectory = (
+        ri.tempfile.TemporaryDirectory, no_room)
+    try:
+        ri.run(packages[:1], ri.RunFiles(tmp / "no-temp"), worker=STAND_IN)
+        raised = None
+    except OSError as e:
+        raised = e.errno
+    finally:
+        ri.tempfile.TemporaryDirectory = real_temp
+    check("a run that cannot make its temp folder ends with that error, "
+          "starts no child, and leaves the three signals as it found them",
+          (raised, (tmp / "no-temp").exists(),
+           [signal.getsignal(sig) for sig in three] == handlers),
+          (errno.ENOSPC, False, True))
 
 
 def case_command(tmp):
@@ -415,6 +476,16 @@ def case_command(tmp):
         check("run again: nothing to do, no file changed",
               (stop, "3 already done, 0 to go" in printed, after == before),
               (None, True, True))
+        # The same folder, typed through one that is not there. As typed
+        # it cannot be read, and the first file written would make it
+        # this folder: the three packages would be done a second time.
+        stop, printed = run_main(args[:-1] + [str(out / "new" / "..")])
+        after = {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()}
+        check("the folder typed with .. through one that does not exist: "
+              "it is the same folder, nothing to do, and no folder is made",
+              (stop, "3 already done, 0 to go" in printed, after == before,
+               (out / "new").exists()),
+              (None, True, True, False))
 
         sys.platform = "darwin"
         stop, printed = run_main(args + ["--restart"])
@@ -453,7 +524,8 @@ def _on(platform, fn):
 def case_refusal(tmp):
     print("\n4. THE FROZEN DATASET IS REFUSED")
     # The command is called here with the real list. Were a refusal ever
-    # let through, the children it starts must be stand-ins, not an ingest.
+    # let through, the children it starts must be stand-ins, not an
+    # ingest; run_main() does not call the command otherwise.
     real_worker, ri.WORKER = ri.WORKER, STAND_IN
     try:
         refusal(tmp)
@@ -467,7 +539,7 @@ def refusal(tmp):
     (frozen / "holdout_manifest.csv").write_text("package,version_from\n")
     (frozen / "changes.csv").write_text("kept\n")
     (frozen / "done.txt").write_text("boto3\n")
-    before = {p.name: p.read_bytes() for p in frozen.iterdir()}
+    before = contents(frozen)
     stops = [run_main(["--packages", "2", "--out", str(frozen)] + extra)[0]
              for extra in ([], ["--restart"])]
     check("a folder with the holdout's manifest: refused, with --restart too",
@@ -475,7 +547,7 @@ def refusal(tmp):
            and "holdout_manifest.csv" in s and "--out" in s for s in stops],
           [True, True])
     check("and nothing in it was written or deleted",
-          {p.name: p.read_bytes() for p in frozen.iterdir()}, before)
+          contents(frozen), before)
     try:
         ri.run([{"name": "ok-a", "rank": 1}], ri.RunFiles(frozen),
                worker=STAND_IN)
@@ -486,11 +558,34 @@ def refusal(tmp):
           "child is started and nothing is written",
           (raised is not None and "frozen dataset" in raised
            and "holdout_manifest.csv" in raised,
-           {p.name: p.read_bytes() for p in frozen.iterdir()} == before),
+           contents(frozen) == before),
           (True, True))
     check("process_package has no default folder to unpack into",
           inspect.signature(ri.process_package).parameters["sdists"].default
           is inspect.Parameter.empty, True)
+
+    # The same folder, typed through one that does not exist yet. As
+    # typed, nothing can be read through it; the first file written
+    # would make frozen/new, and from then on the path is frozen/.
+    spelled = frozen / "new" / ".."
+    stops = [run_main(["--packages", "2", "--out", str(spelled)] + extra)[0]
+             for extra in ([], ["--restart"])]
+    try:
+        ri.run([{"name": "ok-a", "rank": 1}], ri.RunFiles(spelled),
+               worker=STAND_IN)
+        raised = None
+    except ValueError as e:
+        raised = str(e)
+    check("the frozen folder typed with .. through a folder that does not "
+          "exist: refused by frozen_reasons(), by the command, with "
+          "--restart too, and by run()",
+          ([r.split(" ")[0].rsplit("/", 1)[-1]
+            for r in ri.frozen_reasons(spelled)],
+           [s is not None and "holdout_manifest.csv" in s for s in stops],
+           raised is not None and "holdout_manifest.csv" in raised),
+          (["holdout_manifest.csv"], [True, True], True))
+    check("and nothing in it was written, deleted or made",
+          contents(frozen), before)
 
     # A data file that names a changes.csv as its source, by sha256.
     source = tmp / "copy"
@@ -550,14 +645,24 @@ def refusal(tmp):
           ["data/changes.csv", "data/packages.csv", "data/releases.csv",
            "data/usage.csv"])
 
-    # A data file that is not there, or is not a database.
+    # A data file that is not there, or is not a database, and one that
+    # can be read and names no file.
     missing = tmp / "no such file.sqlite"
     broken = tmp / "not a database.sqlite"
     broken.write_text("this is not a database\n")
+    empty = tmp / "names nothing.sqlite"
+    con = sqlite3.connect(empty)
+    con.execute("CREATE TABLE manifest (key TEXT PRIMARY KEY, value TEXT)")
+    con.execute("INSERT INTO manifest VALUES ('n_packages', '0')")
+    con.commit()
+    con.close()
     check("a data file that is missing or cannot be read is told apart "
           "from one that names no file",
-          [ri.published_hashes(missing), ri.published_hashes(broken)],
-          [None, None])
+          [ri.published_hashes(missing), ri.published_hashes(broken),
+           ri.published_hashes(empty)],
+          [None, None, {}])
+    # These two calls of the command are let through on purpose, and
+    # each starts a child for the first package of the real list.
     stop_read, printed_read = run_main(
         ["--packages", "1", "--out", str(tmp / "with-data-file")])
     real_bundle, ri.BUNDLE = ri.BUNDLE, missing
@@ -567,10 +672,13 @@ def refusal(tmp):
     finally:
         ri.BUNDLE = real_bundle
     check("the command says that the data file could not be read, and "
-          "only when it could not",
+          "only when it could not; the child it starts each time is a "
+          "stand-in",
           (stop_read, "could not be read" in printed_read,
-           stop_unread, "could not be read" in printed_unread),
-          (None, False, None, True))
+           stop_unread, "could not be read" in printed_unread,
+           [lines(tmp / folder / "tries.log")
+            for folder in ("with-data-file", "without-data-file")]),
+          (None, False, None, True, [["boto3"], ["boto3"]]))
 
     older = tmp / "older"
     older.mkdir()
@@ -622,14 +730,19 @@ def case_row(tmp):
     ri.list_releases_with_meta = lambda name, last_n: (
         releases, {"github_repo": None}, [])
     ri.download_and_extract = unpack
-    sdists.mkdir(parents=True)
     (tmp / "link").symlink_to(tmp / "elsewhere", target_is_directory=True)
     (tmp / "work" / "deep").mkdir(parents=True)
     cwd = os.getcwd()
     try:
-        # Started outside the run's folder.
+        # Started outside the run's folder, which is not there yet: a
+        # new run folder has no sdists folder in it.
+        there_before = (tmp / "elsewhere").exists()
         outside = ri.process_package("tiny", 7, 6, 60, sdists)[0]
         back = os.getcwd()
+        # What a try of the package can leave when its process is killed
+        # and nothing has cleared up after it.
+        (sdists / "tiny" / "0.9" / "tiny-0.9").mkdir(parents=True)
+        (sdists / "tiny" / "0.9" / "tiny-0.9" / "old.py").write_text("x = 1\n")
         # A namespace package, from outside the run's folder: there griffe
         # cannot write the folder's place and the whole pair was lost.
         nest_outside = ri.process_package("nest", 9, 6, 60, sdists)
@@ -677,6 +790,10 @@ def case_row(tmp):
           (fails, (sdists / "tiny").exists(), (tmp / "data").exists(),
            back == cwd),
           ([], False, False, True))
+    check("the folder to unpack into was made by the first call, and the "
+          "folder a killed try had left was no obstacle to the next",
+          (there_before, sdists.is_dir(), linked == rows),
+          (False, True, True))
     check("a namespace package that loses an inner one: a row whose place "
           "is a folder under data/sdists, and no failure, from outside the "
           "run's folder as from above it",
@@ -729,24 +846,47 @@ def alive(pid):
     return True
 
 
-def start_run(tmp, label, mode, names):
-    """Start a run of `names` in a process of its own (see `driver`)."""
+THREE = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+# Every run that start_run has started, so that the end of the test can
+# stop one that a failed case left going.
+_runs = []
+
+
+def start_run(tmp, label, mode, names, output="pipe"):
+    """
+    Start a run of `names` in a process of its own (see `driver`).
+
+    What it prints goes to a pipe that this test reads, or, with
+    output="terminal", to a terminal of its own that the case can close.
+    """
     out = tmp / label
     out.mkdir()
+    cmd = [sys.executable, __file__, "--driver", mode, str(out),
+           ",".join(names)]
     # Its temp folder is put inside `out`: a run that is killed cannot
     # delete it, and this way it goes when the test's own folder goes.
-    run = subprocess.Popen(
-        [sys.executable, __file__, "--driver", mode, str(out), ",".join(names)],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        env=dict(os.environ, TMPDIR=str(out)))
+    env = dict(os.environ, TMPDIR=str(out))
+    if output == "terminal":
+        ours, its = pty.openpty()
+        run = subprocess.Popen(cmd, stdout=its, stderr=its, env=env)
+        os.close(its)
+        run.terminal = ours
+    else:
+        run = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, env=env)
+    _runs.append(run)
     return out, run
 
 
-def wait_until(ready, seconds=30):
+def wait_until(ready, what, seconds=30):
+    """Wait for `ready`. A wait that runs out is a failure of its own."""
     deadline = time.time() + seconds
     while time.time() < deadline and not ready():
         time.sleep(0.1)
-    return ready()
+    if not ready():
+        print(f"{FAIL}  waited {seconds} seconds in vain for {what}")
+        failures.append("waiting for " + what)
 
 
 def end_of(run, seconds=30):
@@ -760,16 +900,32 @@ def end_of(run, seconds=30):
         return run.communicate()[0], None, None
 
 
+def end_unread(run, seconds=30):
+    """
+    (the run's exit code, the seconds until its end), for a run whose
+    output this test has closed and can no longer read.
+    """
+    begin = time.time()
+    try:
+        return run.wait(timeout=seconds), time.time() - begin
+    except subprocess.TimeoutExpired:
+        run.kill()
+        run.wait()
+        return None, None
+
+
 def pids_of(out):
     return [int(x) for x in lines(out / "pids.log")]
 
 
 def sweep(folder):
     """
-    Kill every stand-in that wrote its number into a pids.log under
+    Kill every child that wrote its number into a pids.log under
     `folder` and is still running, and return how many there were. Each
-    leads a session of its own. After a check that fails, or a stop of
-    the test itself, nothing started here is to stay behind.
+    leads a session of its own. A number is not looked at more closely
+    than that: it is taken for the child's own for as long as the test
+    runs, which holds unless tens of thousands of processes are started
+    on the machine in that time.
     """
     killed = 0
     for log in pathlib.Path(folder).rglob("pids.log"):
@@ -783,6 +939,24 @@ def sweep(folder):
     return killed
 
 
+def clean_up(folder):
+    """
+    Stop what a failed case, or a stop of the test itself, has left
+    going: first every run that start_run started and that has not
+    ended, so that it starts nothing more, then every child that wrote
+    its number into a pids.log under `folder`. Returns how many of each
+    there were. A test that is killed outright does not get here; the
+    stand-ins it leaves end by themselves within a minute.
+    """
+    runs = 0
+    for run in _runs:
+        if run.poll() is None:
+            run.kill()
+            run.wait()
+            runs += 1
+    return runs, sweep(folder)
+
+
 def none_alive(pids, within=0.0):
     """True when no process of `pids` is alive, looking for `within` seconds."""
     deadline = time.time() + within
@@ -794,58 +968,94 @@ def none_alive(pids, within=0.0):
 def case_stopped(tmp):
     print("\n6. NO CHILD OUTLIVES THE RUN")
     four = ["ok-a", "stuck-1", "stuck-2", "stuck-3"]
+    stopped = ["interrupted=True", "handlers_back=True"]
 
     def two_stuck(out):         # ok-a is through, two that never end run
         return lambda: (lines(out / "done.txt") == ["ok-a"]
                         and len(lines(out / "pids.log")) == 3)
 
     for label, sigs in (("Ctrl-C, twice", (signal.SIGINT, signal.SIGINT)),
-                        ("SIGTERM, a kill", (signal.SIGTERM,)),
-                        ("SIGHUP, the terminal closed", (signal.SIGHUP,))):
+                        ("SIGTERM, a plain kill", (signal.SIGTERM,)),
+                        ("SIGHUP", (signal.SIGHUP,))):
         out, run = start_run(tmp, "stop-" + sigs[0].name, "run", four)
-        wait_until(two_stuck(out))
+        wait_until(two_stuck(out), "two children that never end")
         pids = pids_of(out)
         for sig in sigs:
             run.send_signal(sig)
             time.sleep(0.05)
         printed, code, seconds = end_of(run)
-        check(f"{label}: the run ends within 10 seconds, says that it is "
-              f"stopping and that it was stopped, with no error",
-              (seconds is not None and seconds < 10, "Stopping" in printed,
-               "interrupted=True" in printed, "Traceback" in printed, code),
-              (True, True, True, False, 0))
+        check(f"{label}: the run ends within 10 seconds, says that it was "
+              f"stopped and returns that it was, with no error, and the "
+              f"three signals are handled as before it",
+              (seconds is not None and seconds < 10, "Stopped: " in printed,
+               lines(out / "ended.txt"), "Traceback" in printed, code),
+              (True, True, stopped, False, 0))
         check(f"{label}: no child is left, the finished package is done, "
-              f"the two that ran are not, the fourth never started",
+              f"the two that ran are not, and no child was started for "
+              f"the fourth",
               (none_alive(pids, 1), lines(out / "done.txt"),
-               sorted(lines(out / "tries.log"))),
+               sorted(lines(out / "started.log"))),
               (True, ["ok-a"], ["ok-a", "stuck-1", "stuck-2"]))
 
+    # The same stop when nothing can be printed any more. The line that
+    # says the run was stopped then fails, and that must not take the
+    # stopping of the children with it.
+    for label, output, sig in (
+            ("Ctrl-C when the run's output is a pipe whose reader has "
+             "ended, as with | tee", "pipe", signal.SIGINT),
+            ("SIGHUP when the terminal the run prints to has been closed",
+             "terminal", signal.SIGHUP)):
+        out, run = start_run(tmp, "gone-" + output, "run", four, output)
+        wait_until(two_stuck(out), "two children that never end")
+        pids = pids_of(out)
+        if output == "pipe":
+            run.stdout.close()
+        else:
+            os.close(run.terminal)
+        run.send_signal(sig)
+        code, seconds = end_unread(run)
+        check(f"{label}: the run still ends within 10 seconds and returns "
+              f"that it was stopped, no child is left, the finished "
+              f"package is done, and no child was started for the fourth",
+              (seconds is not None and seconds < 10, lines(out / "ended.txt"),
+               none_alive(pids, 1), lines(out / "done.txt"),
+               sorted(lines(out / "started.log"))),
+              (True, stopped, True, ["ok-a"],
+               ["ok-a", "stuck-1", "stuck-2"]))
+
     out, run = start_run(tmp, "stop-second", "run", ["ok-a", "kill-then-stuck"])
-    wait_until(lambda: lines(out / "tries.log").count("kill-then-stuck") == 2)
-    pids = pids_of(out)
+    wait_until(lambda: len(lines(out / "pids.log")) == 3,
+               "the second try of the killed package")
     run.send_signal(signal.SIGINT)
     printed, code, seconds = end_of(run)
+    pids = pids_of(out)
     check("Ctrl-C while a second try runs: the run ends, and that child "
           "is stopped too",
-          (seconds is not None and seconds < 10, "interrupted=True" in printed,
+          (seconds is not None and seconds < 10, lines(out / "ended.txt"),
+           lines(out / "started.log").count("kill-then-stuck"), len(pids),
            none_alive(pids, 1), lines(out / "done.txt")),
-          (True, True, True, ["ok-a"]))
+          (True, stopped, 2, 3, True, ["ok-a"]))
 
     out, run = start_run(tmp, "stop-first", "run",
                          ["kill-always", "ok-a", "stuck-1"])
     wait_until(lambda: lines(out / "done.txt") == ["ok-a"]
-               and len(lines(out / "pids.log")) == 3)
-    pids = pids_of(out)
+               and len(lines(out / "pids.log")) == 3,
+               "one package done, one killed and one that never ends")
+    time.sleep(0.5)     # the run has taken note of the kill by now
     run.send_signal(signal.SIGTERM)
     printed, code, seconds = end_of(run)
     check("stopped while a killed package waits for its second try: the "
-          "run ends, no child is left, and that package is not marked done",
-          (seconds is not None and seconds < 10, "interrupted=True" in printed,
-           none_alive(pids_of(out), 1), lines(out / "done.txt")),
-          (True, True, True, ["ok-a"]))
+          "run ends, no child is left, that package is not marked done "
+          "and is not handed to the pool a second time",
+          (seconds is not None and seconds < 10, lines(out / "ended.txt"),
+           printed.count("it runs once more at the end, alone"),
+           none_alive(pids_of(out), 1), lines(out / "done.txt"),
+           sorted(lines(out / "handed.log"))),
+          (True, stopped, 1, True, ["ok-a"],
+           ["kill-always", "ok-a", "stuck-1"]))
 
     out, run = start_run(tmp, "stop-nohup", "nohup", four)
-    wait_until(two_stuck(out))
+    wait_until(two_stuck(out), "two children that never end")
     pids = pids_of(out)
     run.send_signal(signal.SIGHUP)
     time.sleep(1.5)
@@ -853,22 +1063,57 @@ def case_stopped(tmp):
     run.send_signal(signal.SIGTERM)
     printed, code, seconds = end_of(run)
     check("a SIGHUP that was being ignored when the run began (nohup) does "
-          "not stop it or its two children; SIGTERM then does",
-          (after_hup, "interrupted=True" in printed, none_alive(pids, 1)),
-          ((None, 2), True, True))
+          "not stop it or its two children; SIGTERM then does, and SIGHUP "
+          "is ignored afterwards as it was before",
+          (after_hup, lines(out / "ended.txt"), none_alive(pids, 1)),
+          ((None, 2), stopped, True))
 
     out, run = start_run(tmp, "stop-error", "error", four)
     printed, code, seconds = end_of(run)
     pids = pids_of(out)
     check("the run itself fails while it writes: it ends with the error "
-          "and not after its children, and none of them is left",
+          "and not after its children, none of them is left, and the "
+          "three signals are handled as before it",
           (seconds is not None and seconds < 10, code,
-           "No space left on device" in printed, "interrupted" in printed,
-           none_alive(pids, 1), "stuck-3" in lines(out / "tries.log")),
-          (True, 1, True, False, True, False))
+           "No space left on device" in printed, lines(out / "ended.txt"),
+           none_alive(pids, 1), "stuck-3" in lines(out / "started.log")),
+          (True, 1, True, ["raised=OSError", "handlers_back=True"], True,
+           False))
+
+    # A pool that takes one package and cannot take a second, as when
+    # the system lets no more threads be started. It says so only once
+    # the first package's child runs, so that there is a child to stop.
+    out = tmp / "no-thread"
+
+    class OnePackage(ri.cf.ThreadPoolExecutor):
+        def submit(self, fn, *args, **kwargs):
+            if getattr(self, "taken", False):
+                wait_until(lambda: lines(out / "tries.log") == ["stuck-1"],
+                           "the first package's child")
+                raise RuntimeError("can't start new thread")
+            self.taken = True
+            return super().submit(fn, *args, **kwargs)
+
+    real_pool, ri.cf.ThreadPoolExecutor = ri.cf.ThreadPoolExecutor, OnePackage
+    begin = time.time()
+    try:
+        quiet(ri.run, [{"name": "stuck-1", "rank": 1},
+                       {"name": "stuck-2", "rank": 2}], ri.RunFiles(out),
+              workers=2, timeout_s=50, worker=STAND_IN)
+        raised = None
+    except RuntimeError as e:
+        raised = str(e)
+    finally:
+        ri.cf.ThreadPoolExecutor = real_pool
+    check("the run's pool cannot take its second package: the run ends "
+          "with that error within 10 seconds, and the child of the first "
+          "is stopped",
+          (raised, time.time() - begin < 10, lines(out / "tries.log"),
+           none_alive(pids_of(out), 1)),
+          ("can't start new thread", True, ["stuck-1"], True))
 
     out, run = start_run(tmp, "stop-one", "one-child", ["stuck-1"])
-    wait_until(lambda: len(lines(out / "pids.log")) == 1)
+    wait_until(lambda: len(lines(out / "pids.log")) == 1, "the one child")
     pids = pids_of(out)
     run.send_signal(signal.SIGINT)
     printed, code, seconds = end_of(run)
@@ -878,7 +1123,8 @@ def case_stopped(tmp):
           (1, True, True))
 
     out, run = start_run(tmp, "stop-killed", "run", ["watch-1", "watch-2"])
-    wait_until(lambda: len(lines(out / "watching.log")) == 2)
+    wait_until(lambda: len(lines(out / "watching.log")) == 2,
+               "two children that watch for their run")
     pids = pids_of(out)
     run.send_signal(signal.SIGKILL)
     printed, code, seconds = end_of(run)
@@ -911,36 +1157,170 @@ def case_stopped(tmp):
 
     left = tmp / "left"
     left.mkdir()
-    still = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(60)"],
-        start_new_session=True)
+    sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+    still = subprocess.Popen(sleeper, start_new_session=True)
     (left / "pids.log").write_text(f"{still.pid}\n")
-    swept = sweep(left)
+    going = subprocess.Popen(sleeper)
+    _runs.append(going)
+    found = clean_up(left)
     still.wait()
-    check("the test's own sweep stops a process that a failed case left",
-          (swept, still.returncode, sweep(left)), (1, -9, 0))
+    check("the test's own clean-up stops a run and a child that a failed "
+          "case left going",
+          (found, going.returncode, still.returncode, clean_up(left)),
+          ((1, 1), -9, -9, (0, 0)))
 
-    real_run = ri.run
-    ri.run = lambda *a, **k: {"finished": 1, "rows": 0, "timeout": [],
-                              "killed": [], "error": [], "second_try": [],
-                              "interrupted": True, "minutes": 0.0}
+    out, run = start_run(tmp, "stop-command", "command", four)
+    wait_until(two_stuck(out), "two children that never end")
+    pids = pids_of(out)
+    run.send_signal(signal.SIGTERM)
+    printed, code, seconds = end_of(run)
+    check("the command, stopped with SIGTERM: it says that its run was "
+          "stopped, ends with code 130 and leaves no child",
+          ("Stopped: " in printed,
+           "The run was stopped: 1 of 4 packages were finished in it."
+           in printed, code, none_alive(pids, 1)),
+          (True, True, 130, True))
+
+    out, run = start_run(tmp, "gone-command", "command", four)
+    wait_until(two_stuck(out), "two children that never end")
+    pids = pids_of(out)
+    run.stdout.close()
+    run.send_signal(signal.SIGINT)
+    code, seconds = end_unread(run)
+    check("the command, stopped when its output is gone: it ends within "
+          "10 seconds with a code that is not 0, and leaves no child",
+          (seconds is not None and seconds < 10, code not in (0, None),
+           none_alive(pids, 1), lines(out / "done.txt")),
+          (True, True, True, ["ok-a"]))
+
+
+# What the pretend repository has in the place of ml/ingest/run_ingest.py:
+# the real module, loaded from its own file, with the two functions that
+# use the network replaced before the child's text can call anything.
+PRETEND = r"""
+import importlib.util, json, os, pathlib, sys, time
+
+spec = importlib.util.spec_from_file_location("run_ingest_itself", %(real)r)
+real = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = real
+spec.loader.exec_module(real)
+
+box = pathlib.Path(sys.argv[6]).resolve().parent
+box.mkdir(parents=True, exist_ok=True)
+with open(box / "pids.log", "a") as f:
+    f.write(str(os.getpid()) + "\n")
+
+BODIES = {"1.0": "def keep():\n    return 1\n\n\ndef gone():\n    return 2\n",
+          "2.0": "def keep():\n    return 1\n"}
+
+
+def releases(name, last_n):
+    found = [{"version": v, "url": "local:" + v,
+              "uploaded": "2026-12-0%%dT00:00:00" %% (i + 1)}
+             for i, v in enumerate(("1.0", "2.0"))]
+    return found, {"github_repo": None}, []
+
+
+def unpack(url, dest):
+    dest = pathlib.Path(dest)
+    name, version = dest.parent.name, dest.name
+    root = dest / (name + "-" + version)
+    (root / name).mkdir(parents=True)
+    (root / name / "__init__.py").write_text(BODIES[version])
+    with open(box / "child.log", "a") as f:
+        f.write(json.dumps({
+            "cwd": os.getcwd(), "parent": sys.argv[8],
+            "blank": "" in sys.path or "." in sys.path}) + "\n")
+    if name == "hold":
+        time.sleep(60)
+    return root
+
+
+real.list_releases_with_meta = releases
+real.download_and_extract = unpack
+PackageTimeout = real.PackageTimeout
+process_package = real.process_package
+watch_parent = real.watch_parent
+"""
+
+
+def pretend_repository(root):
+    """
+    A folder the real child can be started in, in the repository's place.
+
+    Its ml.ingest.run_ingest is the real module with the network taken
+    out (PRETEND); everything else of ml is the real code, found through
+    the two packages' search paths. Were the replacing ever to fail, the
+    import would fail with it and the child would end: there is no way
+    from here to PyPI.
+    """
+    real = pathlib.Path(ri.__file__).resolve()
+    (root / "ml" / "ingest").mkdir(parents=True)
+    (root / "ml" / "__init__.py").write_text(
+        f"__path__.append({str(real.parents[1])!r})\n")
+    (root / "ml" / "ingest" / "__init__.py").write_text(
+        f"__path__.append({str(real.parent)!r})\n")
+    (root / "ml" / "ingest" / "run_ingest.py").write_text(
+        PRETEND % {"real": str(real)})
+
+
+def case_real_child(tmp):
+    print("\n7. THE REAL CHILD'S TEXT, WITH THE NETWORK TAKEN OUT")
+    pretend_repository(tmp / "pretend")
+
+    out, run = start_run(tmp, "real-child", "real-child", ["tiny"])
+    printed, code, seconds = end_of(run, 60)
     try:
-        stop, printed = run_main(["--packages", "2", "--out", str(tmp / "code")])
-    finally:
-        ri.run = real_run
-    check("the command says that its run was stopped and ends with code 130",
-          (stop, "The run was stopped: 1 of 2 packages" in printed),
-          ("130", True))
+        said = json.loads(printed.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        said = {"not a result": printed}
+    seen = [json.loads(line) for line in lines(out / "child.log")]
+    check("the real child, started as a run starts it, with the folder for "
+          "the source named relative to the working directory: it gives "
+          "the row and leaves nothing unpacked",
+          (code, said, (out / "sdists" / "tiny").exists()),
+          (0, {"status": "ok", "symbols": ["tiny.gone"],
+               "places": ["data/sdists/tiny/1.0/tiny-1.0/tiny/__init__.py"],
+               "failures": []}, False))
+    check("it was told which process started it, worked in the package's "
+          "own folder, and had no entry for the working directory on its "
+          "import path",
+          (len(seen), sorted({(s["parent"], s["cwd"], s["blank"])
+                              for s in seen})),
+          (2, [(str(run.pid), os.path.realpath(out / "sdists" / "tiny"),
+                False)]))
+
+    out, run = start_run(tmp, "real-killed", "real-child", ["hold"])
+    wait_until(lambda: len(lines(out / "child.log")) == 2,
+               "the real child to have unpacked both versions")
+    pids = pids_of(out)
+    unpacked = (out / "sdists" / "hold" / "1.0" / "hold-1.0").exists()
+    run.send_signal(signal.SIGKILL)
+    printed, code, seconds = end_of(run)
+    check("the real child of a run that is killed outright: it ends by "
+          "itself within 10 seconds and deletes what it had unpacked, "
+          "though it has left the working directory the folder was named in",
+          (code, unpacked, len(pids), none_alive(pids, 10),
+           (out / "sdists" / "hold").exists()),
+          (-9, True, 1, True, False))
 
 
 def driver(mode, out, names):
     """
-    What case_stopped starts, in a process of its own: a run of these
+    What cases 6 and 7 start, in a process of its own: a run of these
     packages, two at once.
-      run        nothing else
-      nohup      SIGHUP is being ignored when the run begins
-      error      the run fails itself when it marks its first package done
-      one-child  no run: one child, waited for in the main thread
+      run         nothing else
+      nohup       SIGHUP is being ignored when the run begins
+      error       the run fails itself when it marks its first package done
+      command     the run is started by the command, main()
+      one-child   no run: one child, waited for in the main thread
+      real-child  no run: one child with the real child's text, in the
+                  pretend repository beside `out`
+    Three files are written for the cases to read, because some of them
+    take the run's output away: handed.log, a package's name each time
+    it is handed to the pool; started.log, its name each time a child
+    is started for it; and ended.txt, what run() returned or raised and
+    whether the three signals are handled as they were before it.
     """
     # This script may itself have been started with Ctrl-C or SIGHUP
     # ignored (in the background of a script, under nohup), and a process
@@ -948,11 +1328,49 @@ def driver(mode, out, names):
     signal.signal(signal.SIGINT, signal.default_int_handler)
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     signal.signal(signal.SIGHUP, signal.SIG_DFL)
-    files = ri.RunFiles(pathlib.Path(out))
+    out = pathlib.Path(out)
+    files = ri.RunFiles(out)
     packages = [{"name": n, "rank": i + 1}
                 for i, n in enumerate(names.split(","))]
+
+    def write_down(log, name):
+        with open(out / log, "a") as f:
+            f.write(name + "\n")
+
+    real_submit, real_child = ri.cf.ThreadPoolExecutor.submit, ri.run_child
+
+    def submit(pool, fn, pkg, *args, **kwargs):
+        write_down("handed.log", pkg["name"])
+        return real_submit(pool, fn, pkg, *args, **kwargs)
+
+    def run_child(pkg, *args, **kwargs):
+        write_down("started.log", pkg["name"])
+        return real_child(pkg, *args, **kwargs)
+
+    ri.cf.ThreadPoolExecutor.submit, ri.run_child = submit, run_child
+
     if mode == "one-child":
         ri.run_child(packages[0], 6, 50, files.sdists, files.out, STAND_IN)
+        return
+    if mode == "real-child":
+        # As with a relative --out: the folder for the source is named
+        # from the working directory, which the child then leaves.
+        os.chdir(out)
+        ri.ROOT = out.parent / "pretend"
+        status, payload = ri.run_child(packages[0], 6, 50,
+                                       pathlib.Path("sdists"), out, ri.WORKER)
+        rows = payload.get("rows", [])
+        print(json.dumps({
+            "status": status, "symbols": [r["symbol"] for r in rows],
+            "places": [r["explanation"].split(":")[0] for r in rows],
+            "failures": payload.get("failures", payload)}))
+        return
+    if mode == "command":
+        ri.get_fixed_packages = lambda limit=None: packages[:limit]
+        ri.WORKER = STAND_IN
+        sys.argv = ["run_ingest.py", "--packages", str(len(packages)),
+                    "--workers", "2", "--out", str(out)]
+        ri.main()
         return
     if mode == "nohup":
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
@@ -960,8 +1378,19 @@ def driver(mode, out, names):
         def full(done, package):
             raise OSError(errno.ENOSPC, "No space left on device")
         ri.mark_done = full
-    counts = ri.run(packages, files, workers=2, timeout_s=50, worker=STAND_IN)
-    print(f"interrupted={counts['interrupted']}")
+    before = [signal.getsignal(sig) for sig in THREE]
+    said = "nothing"
+    try:
+        counts = ri.run(packages, files, workers=2, timeout_s=50,
+                        worker=STAND_IN)
+        said = f"interrupted={counts['interrupted']}"
+    except BaseException as e:
+        said = f"raised={type(e).__name__}"
+        raise
+    finally:
+        back = [signal.getsignal(sig) for sig in THREE] == before
+        (out / "ended.txt").write_text(f"{said}\nhandlers_back={back}\n")
+    print(said)
 
 
 def main():
@@ -978,11 +1407,14 @@ def main():
             case_refusal(tmp)
             case_row(tmp)
             case_stopped(tmp)
+            case_real_child(tmp)
         finally:
-            left = sweep(tmp)
-            if left:
-                print(f"\n{left} stand-in process(es) were still running "
-                      f"at the end and were stopped.")
+            runs, children = clean_up(tmp)
+            if runs or children:
+                print(f"\n{FAIL}  {runs} run(s) and {children} child "
+                      f"process(es) were still going at the end and were "
+                      f"stopped")
+                failures.append("something was still going at the end")
 
     print("\n" + "=" * 60)
     if failures:

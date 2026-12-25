@@ -25,7 +25,7 @@ built from, is refused: a run never writes into the frozen dataset.
     failures.csv          one row per thing that went wrong, with a reason
     done.txt              packages already processed — this is the resume file
 
-Three design decisions worth understanding, because an interviewer will ask
+Four design decisions worth understanding, because an interviewer will ask
 why a data pipeline looks like this:
 
 1. RESUMABLE. 300 packages is over an hour. Laptops sleep, wifi drops,
@@ -93,7 +93,13 @@ class RunFiles:
     """The files of one run. They all live in one folder (--out)."""
 
     def __init__(self, out: pathlib.Path):
-        self.out = pathlib.Path(out)
+        out = pathlib.Path(out)
+        # A path with .. in it is taken for the folder it will be. As
+        # typed, data/new/.. names nothing while data/new is missing,
+        # and names data/ as soon as the first file written has made
+        # data/new. The folder that is checked has to be the folder
+        # that is then written to (NOTES 42.4).
+        self.out = out.resolve() if ".." in out.parts else out
         self.changes = self.out / "changes.csv"
         self.releases = self.out / "releases.csv"
         self.failures = self.out / "failures.csv"
@@ -262,7 +268,9 @@ def frozen_reasons(out: pathlib.Path,
 
     Only the folder itself is looked at, not a folder above it: a new
     folder inside the frozen one (data/catchup) is free, and a run there
-    touches no file that was in data/ before.
+    touches no file that was in data/ before. A folder typed with .. in
+    its path is looked at as the folder it names once every folder on
+    the way exists (RunFiles), so data/new/.. is data/ here too.
     """
     bundle = BUNDLE if bundle is None else pathlib.Path(bundle)
     files = RunFiles(out)
@@ -291,8 +299,10 @@ def short(e: Exception, limit: int = 200) -> str:
 # With --out the folder is no longer always data/sdists, and the same
 # release would give a different row in every run folder. So the stored
 # text names the folder the way every run before 24 Dec 2026 did, and a
-# row does not depend on where the run wrote. ml/db.py strips the whole
-# location before the site shows the sentence.
+# row does not depend on where the run wrote. ml/db.py takes the place
+# off before the site shows the sentence when the place is a .py or
+# .pyi file. A place that is a folder (below) stays in the sentence:
+# the loader's pattern does not know it yet.
 CANONICAL_SDISTS = "data/sdists"
 
 # The location at the start of an explanation: a path, a colon, the line
@@ -364,21 +374,26 @@ def process_package(
 
     THE WORKING DIRECTORY IS THE PACKAGE'S OWN FOLDER, sdists/<name>,
     while the package is analysed, and is put back afterwards. griffe
-    depends on the working directory in two ways. It writes the place
+    depends on the working directory in three ways. It writes the place
     of a change relative to it when the place lies below it, and for a
     namespace package (a folder with no __init__.py) it can do nothing
     else: outside the working directory it raises, and the whole version
-    pair is lost. And it takes a module's name for a path when a file
-    or folder of that name is in the working directory. sdists/<name>
-    is above all of the package's source, so nothing raises, and it
-    holds one folder per version and nothing else, so no module's name
-    is found there. One level up, in sdists, the folder <name> was
-    taken for the module <name> in any version that has no such module:
-    sniffio 0.0.0 came out analysed and clean where it has to fail
-    (NOTES 42.2).
+    pair is lost. It takes a module's name for a path when a file or
+    folder of that name is in the working directory. And it looks there
+    for what a relative line of a .pth file names. sdists/<name> is
+    above all of the package's source, so nothing raises, and it holds
+    one folder per version and nothing else, so a module's name or a
+    .pth line finds something there only if a version is named exactly
+    like it. One level up, in sdists, the folder <name> was taken for
+    the module <name> in any version that has no such module: sniffio
+    0.0.0 has none, and its pair 0.0.0 -> 1.0.0 came out analysed and
+    clean where it has to fail (NOTES 42.2).
 
-    Never raises except on timeout — a package that explodes is recorded
-    and the run continues. That is the whole point.
+    A package that explodes is recorded and the run continues: nothing
+    that goes wrong inside the package is raised here, except the
+    timeout. That is the whole point. What can raise is the package's
+    folder itself, when it cannot be made or entered, or the folder the
+    call was made in, when that is gone.
 
     THE TIMEOUT, added after the Day-2 300-package run. cython alone burned
     26 minutes and transformers 25, and because they were still going after
@@ -643,7 +658,11 @@ def kill_group(p: subprocess.Popen) -> None:
 
 
 def kill_children() -> None:
-    """Kill every child still running. For a run that is stopped."""
+    """
+    Kill every child still running. For a run that is stopped.
+
+    The children are those of this process: one run at a time.
+    """
     with _children_lock:
         running = list(_children)
     for p in running:
@@ -660,7 +679,14 @@ def watch_parent(parent: int, leftover: pathlib.Path) -> None:
     The run stops its children itself when it can (see `run`). When it
     cannot, because it was killed outright, the child notices here that
     its parent is no longer the process that started it, deletes what
-    it had unpacked and exits. It looks every two seconds.
+    it had unpacked and exits. It looks every two seconds, from the
+    moment the child's imports are done.
+
+    `leftover` is the package's folder as a full path, because the
+    child changes its working directory while it works. The deleting
+    is one attempt: a download that is still being unpacked at that
+    moment can leave a file. The temp folder of the dead run stays
+    too; nothing reads it again.
     """
     def watch() -> None:
         while os.getppid() == parent:
@@ -691,12 +717,13 @@ def run_child(pkg: dict, n_versions: int, timeout_s: int,
     puts the child in a group of its own. What is shown: when the
     child's process is killed (signal 9, by hand, in a real run on
     Linux), the run goes on and only that package is tried again
-    (NOTES 42.1). The kernel's kill for lack of memory is that same
-    signal to one process. A kill by XProtect has not been tried with
-    this runner: transformers, the package that set it off, is still
-    left out on a Mac. The other side of a session of its own is that
-    nothing sent to the run reaches the child, so the run has to stop
-    its children itself (see `run`).
+    (NOTES 42.1, and 42.4 for the runner as it is now, where the second
+    try goes through the pool). The kernel's kill for lack of memory is
+    that same signal to one process. A kill by XProtect has not been
+    tried with this runner: transformers, the package that set it off,
+    is still left out on a Mac. The other side of a session of its own
+    is that nothing sent to the run reaches the child, so the run has
+    to stop its children itself (see `run`).
     """
     name = pkg["name"]
     result = tmp / f"{name}.json"
@@ -716,9 +743,12 @@ def run_child(pkg: dict, n_versions: int, timeout_s: int,
             p.communicate()
             return "timeout", {}
         except BaseException:
-            # Ctrl-C reached this thread while it waited. The child did not
-            # get it, having a session of its own, so it is stopped here,
-            # before it is taken off the list of running children below.
+            # An interrupt reached this thread while it waited. That is a
+            # direct call from the main thread: in a run this is a pool
+            # thread, and the run's handlers only leave a note. The child
+            # did not get the interrupt, having a session of its own, so
+            # it is stopped here, before it is taken off the list of
+            # running children below.
             kill_group(p)
             p.communicate()
             raise
@@ -767,8 +797,15 @@ def run(packages: list[dict], files: RunFiles, n_versions: int = 6,
 
     NO CHILD OUTLIVES THE RUN. A run that is stopped (Ctrl-C, SIGTERM,
     SIGHUP) or that fails itself kills the children that are running
-    before it ends. A run that is killed outright cannot do that, and
-    then each child ends by itself (watch_parent).
+    before it ends, and before it says that it was stopped: the output
+    may be gone by then. A run that is killed outright cannot do that,
+    and then each child ends by itself (watch_parent). The three
+    signals are taken over only when run() is called in the main
+    thread, the one place where Python lets a handler be set; called
+    from another thread, a signal does what it did before. While a run
+    stops, more of the three are only noted: one that hangs there is
+    ended with Ctrl-backslash or kill -9, and its children then end by
+    themselves.
 
     The frozen dataset is refused here too, not only by main(), so that
     a call from other code cannot write into it either.
@@ -841,23 +878,28 @@ def run(packages: list[dict], files: RunFiles, n_versions: int = 6,
     # because appending to one takes no lock, and a second signal can
     # arrive while the first is being noted.
     stop: list[int] = []
-    previous = {}
-    if threading.current_thread() is threading.main_thread():
-        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            if signal.getsignal(sig) != signal.SIG_IGN:
-                previous[sig] = signal.signal(
-                    sig, lambda signum, _frame: stop.append(signum))
 
+    def note(signum, _frame) -> None:
+        stop.append(signum)
+
+    previous = {}
     again: list[dict] = []
     started_futures: list[cf.Future] = []
+    whole = False
     with tempfile.TemporaryDirectory(prefix="breakrank-ingest-") as tmp_name:
         tmp = pathlib.Path(tmp_name)
         pool = cf.ThreadPoolExecutor(max_workers=max(1, workers))
 
         def through(batch: list[dict], second: bool) -> None:
             """Run `batch` and handle each result as it comes in."""
-            pending = {pool.submit(child, p, tmp): p for p in batch}
-            started_futures.extend(pending)
+            pending: dict[cf.Future, dict] = {}
+            for pkg in batch:
+                # Noted one by one. If the pool cannot take a package
+                # (no thread can be started, say), the children already
+                # running are known below and are stopped.
+                fut = pool.submit(child, pkg, tmp)
+                pending[fut] = pkg
+                started_futures.append(fut)
             while pending and not stop:
                 finished, _ = cf.wait(pending, timeout=0.5,
                                       return_when=cf.FIRST_COMPLETED)
@@ -874,27 +916,38 @@ def run(packages: list[dict], files: RunFiles, n_versions: int = 6,
                         counts["second_try"].append(pkg["name"])
                     record(pkg, status, payload)
 
-        whole = False
         try:
+            # Taken over here, inside the try, so that they are put back
+            # whatever happens from this line on.
+            if threading.current_thread() is threading.main_thread():
+                for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                    if signal.getsignal(sig) != signal.SIG_IGN:
+                        previous[sig] = signal.signal(sig, note)
             # Threads here, processes below them: a thread only starts a
             # child and waits for it. Results are handled in this thread
             # alone, so only one writer ever touches the CSVs.
             through(packages, second=False)
             for pkg in sorted(again, key=lambda p: p["rank"]):
+                if stop:        # told to stop: no second try is begun
+                    break
                 through([pkg], second=True)
             whole = counts["finished"] == total
         finally:
             if not whole:
-                # The run was stopped, or it failed itself (a full disk,
-                # say, while a package's rows were written). Either way
-                # no child may outlive it: nothing new is started, and
-                # the children that run are killed, again and again
-                # until none is left, in case one was just being started.
-                if stop:
-                    counts["interrupted"] = True
-                    print("\n\nStopping — finished packages are saved. "
-                          "Rerun the same command to pick up where you "
-                          "left off.", flush=True)
+                # THE CHILDREN FIRST, AND NOTHING BEFORE THEM THAT CAN
+                # FAIL OR WAIT. The run was stopped, or it failed itself
+                # (a full disk, say, while a package's rows were
+                # written). Either way no child may outlive it. What
+                # still waits is taken off the pool, and the children
+                # that run are killed, again and again until none is
+                # left. A thread whose child ended after the note was
+                # left may have taken the next waiting package and
+                # started a child for it: that child is killed with
+                # the others. The line that says the run was stopped
+                # comes after all this. The output may be gone (a
+                # terminal that was closed, a pipe whose reader has
+                # ended), and a line that cannot be printed must not
+                # keep a child alive (NOTES 42.4).
                 pool.shutdown(wait=False, cancel_futures=True)
                 while any(not fut.done() for fut in started_futures):
                     kill_children()
@@ -903,6 +956,13 @@ def run(packages: list[dict], files: RunFiles, n_versions: int = 6,
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
 
+    if stop and not whole:
+        counts["interrupted"] = True
+        try:
+            print("\n\nStopped: finished packages are saved. Rerun the same "
+                  "command to pick up where you left off.", flush=True)
+        except (OSError, ValueError):
+            pass        # the output is gone; what is returned still says it
     counts["minutes"] = (time.time() - started) / 60
     return counts
 
@@ -1049,6 +1109,8 @@ def main() -> None:
     # A run that was stopped is not a run that finished. Whatever comes
     # after it in a script or a workflow must not go on as if it had, so
     # the exit code is not 0. 130 is what a shell reports after Ctrl-C.
+    # A stopped run whose output is gone cannot print the lines above:
+    # it ends there with Python's error for that, which is not 0 either.
     if counts["interrupted"]:
         sys.exit(130)
 
