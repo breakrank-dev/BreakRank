@@ -22,6 +22,8 @@ built from, is refused: a run never writes into the frozen dataset.
                           including the ones where nothing broke, which
                           changes.csv cannot express
     packages.csv          one row per package: its rank and its repository
+    signatures.csv        one row per function with a changed parameter:
+                          its parameter list before and after
     failures.csv          one row per thing that went wrong, with a reason
     done.txt              packages already processed — this is the resume file
 
@@ -104,6 +106,7 @@ class RunFiles:
         self.releases = self.out / "releases.csv"
         self.failures = self.out / "failures.csv"
         self.packages = self.out / "packages.csv"
+        self.signatures = self.out / "signatures.csv"
         self.done = self.out / "done.txt"
         self.sdists = self.out / "sdists"
 
@@ -142,6 +145,21 @@ CHANGE_COLS = [
     # sees a release that shipped after it.
     "was_deprecated_before",
     "prior_breaks_in_module",
+    # Added 26 Dec 2026 (NOTES §38.11, §43). Three values that were in
+    # griffe's answer all along and were thrown away with it.
+    #
+    # old_position, new_position: where a moved parameter stood and
+    # stands, PARAMETER_MOVED only. griffe's index: the first parameter
+    # is 0 and self is counted.
+    #
+    # moved_to: where a removed name seems to have gone, OBJECT_REMOVED
+    # only, and only for a name code imports of which there was one and
+    # there is one, under the same top-level module (the rule is
+    # api_extract.moved_to_of). A guess from names: the loader does not
+    # send it to the table until a sample has been read by hand.
+    "old_position",
+    "new_position",
+    "moved_to",
 ]
 # Maps one-to-one onto the API's `package` table.
 PACKAGE_COLS = ["package", "download_rank", "github_repo"]
@@ -159,8 +177,23 @@ PACKAGE_COLS = ["package", "download_rank", "github_repo"]
 # "what breaks if I upgrade TO this" is the product question, and it is
 # also the distinction behind no_baseline and behind the superseded bug
 # in §13.2. A release is not a unit of analysis.
-RELEASE_COLS = ["package", "version", "released_at", "status", "n_changes"]
+#
+# version_from (26 Dec 2026) is the older side of that pair, written for
+# a release that was compared (analysed, analysed_clean) and left empty
+# for every other. Until then the pair of a release where nothing broke
+# was written nowhere.
+RELEASE_COLS = ["package", "version", "released_at", "status", "n_changes",
+                "version_from"]
 FAILURE_COLS = ["package", "stage", "detail", "error_type", "message"]
+# One row per function that has a PARAMETER_* row in a pair: its
+# parameter list in the older and in the newer release, each a JSON
+# array of {"name", "kind", "default"} in signature order
+# (api_extract.parameter_list). One row however many of its parameters
+# changed: redis.client.Redis.__init__ has 49 PARAMETER_* rows in one
+# release of the published data file (7.4.1 to 8.0.0), and would have
+# one row here.
+SIGNATURE_COLS = ["package", "version_from", "version_to", "symbol",
+                  "old_parameters", "new_parameters"]
 
 # Concurrent sdist downloads inside ONE package's worker. See stage 2.
 DOWNLOAD_THREADS = 4
@@ -360,11 +393,12 @@ def _alarm(_sig, _frame):
 def process_package(
         name: str, rank: int, n_versions: int, timeout_s: int,
         sdists: pathlib.Path,
-) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
+) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict]]:
     """
     Diff every consecutive version pair of one package.
 
-    Returns (rows, failures, package metadata, releases) and writes no
+    Returns (rows, failures, package metadata, releases, signatures) and
+    writes no
     output file. The caller does all the file I/O, which is what lets
     several of these run in parallel processes without two workers
     appending to the same CSV at the same time. The downloaded source goes
@@ -443,10 +477,11 @@ def process_package(
 
 def _process_package(
         name: str, rank: int, n_versions: int, sdists: pathlib.Path,
-) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
+) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict]]:
     failures: list[dict] = []
     meta: list[dict] = []
     rels: list[dict] = []
+    sigs: list[dict] = []
     base = sdists / name
     cwd = pathlib.Path.cwd()
 
@@ -464,18 +499,19 @@ def _process_package(
         # answer that was missing, and it is most valuable for packages
         # that produce nothing at all (torch and friends ship wheels only).
         rels = [{"package": name, "version": s["version"], "released_at": "",
-                 "status": s["status"], "n_changes": ""} for s in skipped]
+                 "status": s["status"], "n_changes": "", "version_from": ""}
+                for s in skipped]
     except Exception as e:
         failures.append({"package": name, "stage": "list_releases", "detail": "",
                          "error_type": type(e).__name__, "message": short(e)})
-        return [], failures, meta, rels
+        return [], failures, meta, rels, sigs
 
     if len(releases) < 2:
         failures.append({"package": name, "stage": "list_releases",
                          "detail": f"{len(releases)} sdist releases",
                          "error_type": "TooFewReleases",
                          "message": "needs at least 2 versions with a source distribution"})
-        return [], failures, meta, rels
+        return [], failures, meta, rels, sigs
 
     # --- stage 2: download every version once, all at the same time --------
     # Six versions used to download one after another, and a download is
@@ -514,9 +550,10 @@ def _process_package(
         # so the package is not simply absent from releases.csv.
         rels.extend({"package": name, "version": r["version"],
                      "released_at": (r.get("uploaded") or "")[:10],
-                     "status": "analysis_failed", "n_changes": ""}
+                     "status": "analysis_failed", "n_changes": "",
+                     "version_from": ""}
                     for r in releases)
-        return [], failures, meta, rels
+        return [], failures, meta, rels, sigs
 
     # --- stage 3: what is this thing actually called when you import it? ---
     # The PyPI name and the import name disagree for ~30% of packages
@@ -532,9 +569,10 @@ def _process_package(
         shutil.rmtree(base, ignore_errors=True)
         rels.extend({"package": name, "version": r["version"],
                      "released_at": (r.get("uploaded") or "")[:10],
-                     "status": "analysis_failed", "n_changes": ""}
+                     "status": "analysis_failed", "n_changes": "",
+                     "version_from": ""}
                     for r in releases)
-        return [], failures, meta, rels
+        return [], failures, meta, rels, sigs
     # --- stage 4: diff consecutive pairs -----------------------------------
     # One pass down the version chain, parsing each version once instead of
     # twice. Parsing is ~70% of the pipeline's total runtime (measured), so
@@ -562,10 +600,11 @@ def _process_package(
     # than only the newest version's names (see its docstring).
     rows: list[dict] = []
 
-    def rel(version, status, n_changes=""):
+    def rel(version, status, n_changes="", version_from=""):
         rels.append({"package": name, "version": version,
                      "released_at": uploaded.get(version, "")[:10],
-                     "status": status, "n_changes": n_changes})
+                     "status": status, "n_changes": n_changes,
+                     "version_from": version_from})
 
     # A version we could not download is analysis_failed, and it is the
     # reason the chain was split above — recorded here so the gap in the
@@ -583,7 +622,8 @@ def _process_package(
         # this and was right to.
         rel(segment[0][0], "no_baseline")
 
-        for vf, vt, found in diff_series(name, segment):
+        lists: dict = {}
+        for vf, vt, found in diff_series(name, segment, signatures=lists):
             if isinstance(found, Exception):
                 failures.append({"package": name, "stage": "griffe",
                                  "detail": f"{vf} -> {vt}",
@@ -600,21 +640,31 @@ def _process_package(
                 r["explanation"] = canonical_location(r["explanation"],
                                                       sdists, cwd)
             rows.extend(found)
+            # The parameter lists of this pair's changed functions, as
+            # JSON text: a CSV cell holds one string.
+            sigs.extend(
+                {"package": name, "version_from": vf, "version_to": vt,
+                 "symbol": g["symbol"],
+                 "old_parameters": json.dumps(g["old_parameters"]),
+                 "new_parameters": json.dumps(g["new_parameters"])}
+                for g in lists.get((vf, vt), []))
             # n_changes belongs to the PAIR (vf -> vt) and is filed under
-            # vt: "what breaks if you upgrade TO this".
-            rel(vt, "analysed" if found else "analysed_clean", len(found))
+            # vt: "what breaks if you upgrade TO this". The pair's older
+            # side goes with it, also when nothing broke.
+            rel(vt, "analysed" if found else "analysed_clean", len(found),
+                vf)
 
     # --- stage 5: clean up -------------------------------------------------
     # Delete the source now, while we still know it is safe to. Skipping this
     # is how a 300-package run fills a laptop and dies at package 180.
     shutil.rmtree(base, ignore_errors=True)
 
-    return rows, failures, meta, rels
+    return rows, failures, meta, rels, sigs
 
 
 # ---------------------------------------------- one package, in its own process
 
-# What a child runs: process_package for ONE package, and the four result
+# What a child runs: process_package for ONE package, and the five result
 # lists written to a file as JSON. The parent reads that file. A child
 # never touches the run's CSVs.
 WORKER = r'''
@@ -628,10 +678,10 @@ n_versions, timeout_s = int(sys.argv[4]), int(sys.argv[5])
 sdists, result = pathlib.Path(sys.argv[6]).resolve(), sys.argv[7]
 watch_parent(int(sys.argv[8]), sdists / name)
 try:
-    rows, failures, meta, rels = process_package(
+    rows, failures, meta, rels, sigs = process_package(
         name, rank, n_versions, timeout_s, sdists)
     payload = {"status": "ok", "rows": rows, "failures": failures,
-               "meta": meta, "rels": rels}
+               "meta": meta, "rels": rels, "sigs": sigs}
 except PackageTimeout:
     payload = {"status": "timeout"}
 with open(result, "w", encoding="utf-8") as f:
@@ -821,10 +871,11 @@ def run(packages: list[dict], files: RunFiles, n_versions: int = 6,
 
     def record(pkg: dict, status: str, payload: dict) -> None:
         name = pkg["name"]
-        rows, failures, meta, rels = [], [], [], []
+        rows, failures, meta, rels, sigs = [], [], [], [], []
         if status == "ok":
             rows, failures = payload["rows"], payload["failures"]
             meta, rels = payload["meta"], payload["rels"]
+            sigs = payload.get("sigs", [])
         elif status == "timeout":
             # Expected for a handful of giants. Data, not a crash.
             failures = [failure(name, "timeout", "Timeout",
@@ -849,6 +900,7 @@ def run(packages: list[dict], files: RunFiles, n_versions: int = 6,
         append_rows(files.releases, rels, RELEASE_COLS)
         append_rows(files.failures, failures, FAILURE_COLS)
         append_rows(files.packages, meta, PACKAGE_COLS)
+        append_rows(files.signatures, sigs, SIGNATURE_COLS)
         mark_done(files.done, name)
         counts["finished"] += 1
         counts["rows"] += len(rows)
@@ -1013,7 +1065,7 @@ def main() -> None:
 
     if args.restart:
         for p in (files.changes, files.releases, files.failures,
-                  files.packages, files.done):
+                  files.packages, files.signatures, files.done):
             p.unlink(missing_ok=True)
         shutil.rmtree(files.sdists, ignore_errors=True)
         print("cleared previous run\n")
@@ -1023,15 +1075,22 @@ def main() -> None:
     # 13-column rows to a 12-column file would not error — pandas would
     # write them and every later read would be quietly misaligned. Refuse
     # loudly instead. Mixed schemas in one CSV are worse than redoing a run.
-    if files.changes.exists():
-        with files.changes.open() as f:
+    # The same for releases.csv and signatures.csv since 26 Dec 2026, when
+    # the first gained a column and the second was new: each file a run
+    # appends rows to has to have today's header.
+    for path, columns in ((files.changes, CHANGE_COLS),
+                          (files.releases, RELEASE_COLS),
+                          (files.signatures, SIGNATURE_COLS)):
+        if not path.exists():
+            continue
+        with path.open() as f:
             have = f.readline().strip().split(",")
-        if have != CHANGE_COLS:
-            missing = [c for c in CHANGE_COLS if c not in have]
+        if have != columns:
+            missing = [c for c in columns if c not in have]
             sys.exit(
-                f"{files.changes} was written by an older version of this pipeline.\n"
+                f"{path} was written by an older version of this pipeline.\n"
                 f"  on disk: {len(have)} columns\n"
-                f"  now:     {len(CHANGE_COLS)} columns"
+                f"  now:     {len(columns)} columns"
                 + (f" (new: {', '.join(missing)})" if missing else "") + "\n"
                 "Appending to it would misalign every later row without "
                 "raising an error. Rerun with --restart for one uniform dataset."
