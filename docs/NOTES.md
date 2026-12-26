@@ -13428,3 +13428,19 @@ Two sentences in comments that spoke of what would sound good to a
 listener, one in ml/features/labels.py and one in scripts/day1_demo.py,
 are reworded, as one at the top of run_ingest.py was before §42's pull
 request was merged. No code changes with them.
+
+### 43.11 The checks on the first machine (26 Dec)
+
+The four test scripts were run once each on the first machine on 26 Dec,
+in the foreground, from the repository root, at 3d881ef, the fourth
+commit of this branch, each with `PYTHONDONTWRITEBYTECODE=1
+.venv/bin/python -B` and the script's name. The last ended at 21:40 IST
+by that machine's clock.
+
+- scripts/test_ingest_fields.py: 53 checks of 53 in 1.3 seconds.
+- scripts/test_ingest_run.py: 86 checks of 86 in 31.6 seconds.
+- scripts/test_db_loader.py: 87 checks of 87 in 1.2 seconds.
+- scripts/test_db_drop.py: 81 checks of 81 in 0.8 seconds.
+
+macOS 27.0.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
+database was used, and no ingest was run on that machine.
