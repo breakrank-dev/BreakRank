@@ -13008,3 +13008,68 @@ clock: 79 checks of 79 in 31 seconds (macOS 27.0.1, Python 3.12.16 in
 .venv, griffe 2.3.0, pandas 3.0.5). Asked about the real data/,
 frozen_reasons() named the same six files as in 42.2; no run was started
 on it, and that session started no ingest.
+
+### 42.6 A correction to 42.4: the exit code when the output is gone (26 Dec)
+
+42.4 says that a stopped run whose output is gone "ends where it prints
+its summary, with Python's error for an output that is gone and exit
+code 1", and it gives code 1 for three real runs: through `tee`, in a
+terminal that was closed, and with the output cut after three lines.
+Those three codes are what the runs gave. As a rule the 1 is wrong. It
+was found on the first machine on the evening of 25 Dec, before the 79
+checks were run there: a small model of the same order of prints,
+standard library only, ended with 120, and with 1 only when Python was
+started unbuffered (-u).
+
+The cause is on the Linux side. The environment of those trials sets
+PYTHONUNBUFFERED=1. That was seen only on 26 Dec; it had not been looked
+for, and the trials of 42.1 to 42.4 are taken to have run with it, which
+their codes fit. On the first machine the variable is not set. An
+unbuffered Python fails at the first line it cannot write, and the
+command ends there with code 1. With Python's own buffering, which the
+documented command has, the text that cannot be written stays in a
+buffer, the flush at exit fails as well, and Python then ends with 120,
+whatever the code was to be.
+
+Tried on Linux on 26 Dec with the files of the fifth commit, each case
+with the variable taken out and with it set (2 cores, Python 3.12.3,
+griffe 2.5.0). Expected: 120 and 1 where the output is gone, 130 where
+it is not, and nothing else different.
+
+- The command with stand-in children, stopped with one package finished
+  and two children that never end. Output to a file: 130 both ways.
+  Output a pipe whose reader has ended: 120 with Python's own buffering,
+  1 unbuffered. Output a terminal that was closed: 120 and 1. Each ended
+  0.7 or 0.8 seconds after the signal.
+- The three real runs of 42.4 again (`--packages 12 --workers 2 --out
+  runs/<name>`, 13:50 to 13:53 IST). Through `tee`, Ctrl-C to both: 120
+  after 0.73 seconds with Python's own buffering, 1 after 0.65
+  unbuffered. The terminal closed: 120 after 1.43 seconds, 1 after 0.90.
+  The output cut after three lines: 120 and 1.
+- In all twelve no child was left. After the same command again, each of
+  the six real runs had the rows of an unbroken run of the 12 made the
+  same day, each once: 76 changes, 83 releases, 12 packages.
+- scripts/test_ingest_run.py: 79 of 79 with the variable set and with it
+  taken out, 33 seconds each.
+
+So, in place of the sentence of 42.4: a stopped run whose output is gone
+ends with a code that is neither 0 nor 130. It is 120 with Python's own
+buffering and 1 when Python runs unbuffered. With its own buffering and
+a pipe the command does not end where it prints its summary: the summary
+goes into the buffer, and the command ends at its exit. The cut output
+differs in the same way. Unbuffered, the reader had its three lines
+before any package was through, and the run ended at its first progress
+line, as 42.4 says. With Python's own buffering those lines reach the
+reader only together with the first progress line, and the run ended at
+the second.
+
+Nothing else in 42.1 to 42.4 was found to depend on this. The 79 checks
+hold the rows, the stopping and the kills, and they pass both ways here
+and, without the variable, on the first machine (42.5). The child's own
+code prints nothing, so what a failed child leaves as its last line does
+not depend on it either.
+
+The code is as it was: it promises a code that is not 0, and the test
+asks for no more. One comment in main() said that such a run "ends
+there"; it now names the two codes. No line of code changes with it: the
+file before and the file after are the same as syntax trees.

@@ -1109,8 +1109,10 @@ def main() -> None:
     # A run that was stopped is not a run that finished. Whatever comes
     # after it in a script or a workflow must not go on as if it had, so
     # the exit code is not 0. 130 is what a shell reports after Ctrl-C.
-    # A stopped run whose output is gone cannot print the lines above:
-    # it ends there with Python's error for that, which is not 0 either.
+    # A stopped run whose output is gone does not end with 130. Python
+    # ends with 120 when text it could not write is left in its buffer,
+    # and with 1, at the first of the lines above, when it runs
+    # unbuffered (NOTES 42.6). Neither is 0.
     if counts["interrupted"]:
         sys.exit(130)
 
