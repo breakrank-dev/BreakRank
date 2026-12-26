@@ -25,8 +25,8 @@ built from, is refused: a run never writes into the frozen dataset.
     failures.csv          one row per thing that went wrong, with a reason
     done.txt              packages already processed — this is the resume file
 
-Four design decisions worth understanding, because an interviewer will ask
-why a data pipeline looks like this:
+Four design decisions are worth understanding, because they explain why
+a data pipeline looks like this:
 
 1. RESUMABLE. 300 packages is over an hour. Laptops sleep, wifi drops,
    Ctrl-C happens. Every finished package is appended to done.txt, and a
