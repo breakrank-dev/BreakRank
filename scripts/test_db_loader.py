@@ -66,6 +66,27 @@ Three more from 12 Oct (NOTES §33.5), on a second fixture:
  11. check_schema reads which statuses the database accepts from its own
      CHECK constraint, and assumes `unknown` only when it names it.
 
+Four more from 26 Dec (NOTES §43), for migrations 008 and 009. What the
+new detail keys hold is checked in scripts/test_ingest_fields.py, on rows
+from the real differ; here it is what the loader sends:
+
+ 13. release.version_from goes with the verdict: sent with every release
+     today's files compared, from changes.csv where the release has rows
+     and from releases.csv's own column where it is clean, and as NULL
+     where the files do not say. A release whose status is an earlier
+     run's (rule B) or that was not compared today keeps the value the
+     table has. The `unknown` upsert never names the column, and on a
+     database without migration 009 no statement does.
+ 14. The parameter lists are sent after the breakage rows, one per
+     release and function, only for a function with a PARAMETER_* row in
+     this load, as JSON; a list already there is replaced. The load
+     deletes none. Without migration 008, or without signatures.csv,
+     none is sent.
+ 15. check_schema finds the table of 008 and the column of 009 when they
+     are there, and says so when they are not.
+ 16. The dry run counts the lists and the releases that name their
+     older version, and says that moved_to is not loaded.
+
 The same fixture was also loaded into a real Postgres built from the API side's
 migrations 001-006, 001-005 and 001-004, first with the old loader
 (reproducing both bugs exactly as Neon shows them) and then with this
@@ -906,6 +927,291 @@ def case_verdicts() -> None:
           "releases.csv calls not compared" in out.getvalue(), True)
 
 
+CAPS_009 = {**CAPS_007, "signatures": True, "version_from": True}
+
+# The version each compared release of RELEASES_CSV was compared with, as
+# a run now writes it into the file's sixth column (NOTES §43).
+COMPARED_WITH = {("alpha", "1.1.0"): "1.0.0", ("alpha", "1.2.0"): "1.1.0",
+                 ("alpha", "1.3.0"): "1.2.0", ("alpha", "1.4.0"): "1.3.0",
+                 ("beta", "2.1.0"): "2.0.0", ("beta", "2.2.0"): "2.1.0",
+                 ("delta", "3.1.0"): "3.0.0", ("delta", "3.2.0"): "3.1.0"}
+
+
+def releases_with_from() -> pd.DataFrame:
+    rel = releases().copy()
+    rel["version_from"] = [COMPARED_WITH.get((p, v)) for p, v
+                           in zip(rel["package"], rel["version"])]
+    return rel
+
+
+def flat(sql: str) -> str:
+    return " ".join(sql.split())
+
+
+def case_version_from() -> None:
+    print("\n13. release.version_from GOES WITH THE VERDICT (MIGRATION 009)")
+    chg = changes()
+    listed = pd.DataFrame({"package": ["alpha", "delta"],
+                           "download_rank": [1, 4],
+                           "github_repo": [None, None]})
+    # The table already holds a verdict for two releases today's file
+    # calls no_baseline: rule B keeps both.
+    state = [("alpha", "1.0.0", "analysed", 2, 2),
+             ("delta", "3.0.0", "analysed_clean", 0, 0)]
+
+    def sent(conn):
+        return {(r["package"], r["version"]):
+                (r["analysis_status"], r.get("version_from"),
+                 r.get("write_from")) for r in conn.rel}
+
+    conn = StateConn(state)
+    out = _load(conn, chg, releases_with_from(), CAPS_009, listed)
+    check("every release compared today is sent with the version it was "
+          "compared with, from changes.csv (alpha 1.1.0, 1.3.0, beta, "
+          "gamma) or from releases.csv (the clean ones); one whose verdict "
+          "is an earlier run's, a yanked one and the two the files cannot "
+          "establish are sent with none and are not to be overwritten",
+          sent(conn),
+          {("alpha", "1.0.0"): ("analysed", None, False),
+           ("alpha", "1.1.0"): ("analysed", "1.0.0", True),
+           ("alpha", "1.2.0"): ("analysed_clean", "1.1.0", True),
+           ("alpha", "1.3.0"): ("analysed", "1.2.0", True),
+           ("alpha", "1.3.5"): ("yanked", None, False),
+           ("alpha", "1.4.0"): ("analysed_clean", "1.3.0", True),
+           ("beta", "2.0.0"): ("unknown", None, None),
+           ("beta", "2.1.0"): ("analysed", "2.0.0", True),
+           ("beta", "2.2.0"): ("analysed", "2.1.0", True),
+           ("delta", "3.0.0"): ("analysed_clean", None, False),
+           ("delta", "3.1.0"): ("analysed_clean", "3.0.0", True),
+           ("delta", "3.2.0"): ("analysed_clean", "3.1.0", True),
+           ("gamma", "0.1"): ("unknown", None, None),
+           ("gamma", "0.2"): ("analysed", "0.1", True)})
+    rels = [flat(q) for q in conn.sql if "INSERT INTO release" in q]
+    check("the upsert of the known releases names the column, and on a "
+          "row already there writes it only where it was told to",
+          ("INSERT INTO release (package_id, version, released_at, "
+           "bump_type, analysis_status, n_changes, version_from) VALUES "
+           "(:package_id, :version, :released_at, :bump_type, "
+           ":analysis_status, :n_changes, :version_from)" in rels[0],
+           "version_from = CASE WHEN CAST(:write_from AS boolean) THEN "
+           "EXCLUDED.version_from ELSE release.version_from END" in rels[0]),
+          (True, True))
+    check("the upsert of the releases the files cannot establish never "
+          "names it: a value an earlier load wrote stays",
+          (len(rels), "version_from" in rels[1]), (2, False))
+    check("and the load says how many it wrote",
+          "version_from        9   of the 9 release(s) compared today"
+          in out, True)
+
+    conn = StateConn(state)
+    out = _load(conn, chg, releases(), CAPS_009, listed)
+    check("a releases.csv from before the column: the clean releases are "
+          "sent with none, to be written as NULL, and the load counts them",
+          ({key: got[1:] for key, got in sent(conn).items()
+            if got[0] == "analysed_clean"},
+           "version_from        5   of the 9 release(s) compared today"
+           in out, "the other 4 with none" in out),
+          ({("alpha", "1.2.0"): (None, True),
+            ("alpha", "1.4.0"): (None, True),
+            ("delta", "3.0.0"): (None, False),
+            ("delta", "3.1.0"): (None, True),
+            ("delta", "3.2.0"): (None, True)}, True, True))
+
+    conn = StateConn(state)
+    out = _load(conn, chg, releases_with_from(), CAPS_007, listed)
+    check("a database without migration 009: no statement names the "
+          "column, and nothing is said of it",
+          (any("version_from" in q for q in conn.sql),
+           "version_from" in out), (False, False))
+
+
+def _par(pkg, vf, vt, sym, kind, parameter, when="2026-07-01"):
+    return {**_row(pkg, vf, vt, sym, when), "kind": kind,
+            "sub_target": parameter,
+            "explanation": f"x.py:3: {sym.rsplit('.', 1)[-1]}({parameter}): "
+                           "changed"}
+
+
+class ListConn(FakeConn):
+    """A FakeConn that also keeps the parameter lists it is sent."""
+
+    def __init__(self):
+        super().__init__()
+        self.sig = []
+
+    def execute(self, stmt, params=None):
+        sql = str(stmt)
+        if "INSERT INTO signature_change" in sql:
+            self.sql.append(sql)
+            self.sig += params
+            return _Result([])
+        if "SELECT count(*) FROM signature_change" in sql:
+            self.sql.append(sql)
+            return _Result([(len(self.sig),)])
+        return super().execute(stmt, params)
+
+
+def case_lists() -> None:
+    print("\n14. THE PARAMETER LISTS ARE SENT BESIDE THEIR ROWS "
+          "(MIGRATION 008)")
+    chg = pd.DataFrame([
+        _par("eta", "1.0", "1.1", "eta.f", "PARAMETER_MOVED", "b"),
+        _par("eta", "1.0", "1.1", "eta.f", "PARAMETER_MOVED", "c"),
+        _row("eta", "1.0", "1.1", "eta.g", "2026-07-01"),
+        _par("eta", "1.1", "1.2", "eta.f", "PARAMETER_REMOVED", "b",
+             "2026-08-01"),
+    ])
+    a, b, c = ({"name": n, "kind": "positional or keyword", "default": None}
+               for n in "abc")
+    lists = {("1.1", "eta.f"): ([a, b, c], [a, c, b]),
+             ("1.2", "eta.f"): ([a, c, b], [a, c])}
+    sig = pd.DataFrame(
+        [{"package": sym.split(".")[0], "version_from": vf,
+          "version_to": vt, "symbol": sym,
+          "old_parameters": db.json.dumps(old),
+          "new_parameters": db.json.dumps(new)}
+         for vf, vt, sym, old, new in (
+             ("1.0", "1.1", "eta.f", *lists[("1.1", "eta.f")]),
+             ("1.1", "1.2", "eta.f", *lists[("1.2", "eta.f")]),
+             # eta.g was removed: it has a row, but no PARAMETER_* row.
+             ("1.0", "1.1", "eta.g", [a], [a]),
+             # a package this load does not write at all
+             ("0.9", "1.0", "theta.f", [a], [a, b]))])
+    usage = pd.DataFrame({"symbol": ["eta.f"], "user_count": [1]})
+
+    def load(caps, signatures):
+        conn, out = ListConn(), io.StringIO()
+        with contextlib.redirect_stdout(out):
+            db.write_all(conn, chg, usage, None, caps, None, None,
+                         signatures=signatures)
+        return conn, out.getvalue()
+
+    conn, out = load(CAPS_009, sig)
+    release = {i: r["version"] for i, r in enumerate(conn.rel, 1)}
+    check("two lists are sent, one per release and function, each the two "
+          "signatures as JSON; the removed function's and the unwritten "
+          "package's are not",
+          {(release[r["release_id"]], r["symbol_path"]):
+           (db.json.loads(r["old_parameters"]),
+            db.json.loads(r["new_parameters"])) for r in conn.sig}, lists)
+    check("and the load says what it sent and what it left out, and why",
+          ("signatures          2 sent, 2 in table" in out,
+           "left out, release not written: 1" in out,
+           "left out, no PARAMETER_* row: 1" in out), (True, True, True))
+    writes = [flat(q) for q in conn.sql if q.lstrip().startswith("INSERT")]
+    check("the statement: an upsert on the table's key that replaces both "
+          "lists, sent after the breakage rows",
+          ([q.split(" (")[0] for q in writes][-3:-1],
+           writes[-2]),
+          (["INSERT INTO breakage", "INSERT INTO signature_change"],
+           "INSERT INTO signature_change (release_id, symbol_path, "
+           "old_parameters, new_parameters) VALUES (:release_id, "
+           ":symbol_path, CAST(:old_parameters AS jsonb), "
+           "CAST(:new_parameters AS jsonb)) ON CONFLICT (release_id, "
+           "symbol_path) DO UPDATE SET old_parameters = "
+           "EXCLUDED.old_parameters, new_parameters = "
+           "EXCLUDED.new_parameters"))
+    check("the load deletes nothing: no list, no row",
+          [q for q in conn.sql if "DELETE" in q], [])
+
+    conn, out = load(CAPS_009, None)
+    check("no signatures.csv (a run made before that file existed): none "
+          "is sent, and the load says which kind of run that is",
+          (conn.sig, "signatures          0 sent, 0 in table   (no "
+           "data/signatures.csv: a run made before that file existed)"
+           in out),
+          ([], True))
+    conn, out = load(CAPS_007, sig)
+    check("a database without migration 008: no statement names the "
+          "table, and nothing is said of lists",
+          (any("signature_change" in q for q in conn.sql),
+           "signatures" in out), (False, False))
+
+
+class SchemaConn009(SchemaConn):
+    """The same answers with the table of 008 and the column of 009."""
+
+    def __init__(self, constraint, drop=()):
+        super().__init__(constraint)
+        self.drop = set(drop)
+
+    def execute(self, stmt, params=None):
+        got = super().execute(stmt, params)
+        if "information_schema.columns" in str(stmt):
+            more = [("release", "version_from"),
+                    ("signature_change", "release_id"),
+                    ("signature_change", "symbol_path"),
+                    ("signature_change", "old_parameters"),
+                    ("signature_change", "new_parameters")]
+            return _Result(got.rows + [c for c in more if c not in self.drop])
+        return got
+
+
+def case_schema_009() -> None:
+    print("\n15. check_schema FINDS MIGRATIONS 008 AND 009, OR SAYS THEY "
+          "ARE NOT THERE")
+
+    def caps(conn):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            got = db.check_schema(conn, False)
+        return (got["signatures"], got["version_from"],
+                "migration 008 is not applied" in out.getvalue(),
+                "migration 009 is not applied" in out.getvalue())
+
+    check("with both: both are written, and nothing is said",
+          caps(SchemaConn009(None)), (True, True, False, False))
+    check("without either, as before the two migrations: neither is "
+          "written, and the load says so for each",
+          caps(SchemaConn(None)), (False, False, True, True))
+    check("a signature_change table that lacks one of its four columns is "
+          "not written to",
+          caps(SchemaConn009(None, [("signature_change", "new_parameters")])),
+          (False, True, True, False))
+    check("008 without 009: the lists are written, the column is not",
+          caps(SchemaConn009(None, [("release", "version_from")])),
+          (True, False, False, True))
+
+
+def case_dry_run_009() -> None:
+    print("\n16. THE DRY RUN COUNTS THE NEW THINGS")
+    chg = pd.DataFrame([
+        {**_par("eta", "1.0", "1.1", "eta.f", "PARAMETER_MOVED", "b"),
+         "old_position": 1, "new_position": 2, "moved_to": "",
+         "export_paths": "eta.api.f"},
+        {**_row("eta", "1.0", "1.1", "eta.g", "2026-07-01"),
+         "old_position": "", "new_position": "",
+         "moved_to": "eta.sub.g", "export_paths": ""},
+    ])
+    sig = pd.DataFrame([{"package": "eta", "version_from": "1.0",
+                         "version_to": "1.1", "symbol": "eta.f",
+                         "old_parameters": "[]", "new_parameters": "[]"}])
+    usage = pd.DataFrame({"symbol": ["eta.f"], "user_count": [1]})
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        db.dry_run(chg, usage, None, None, sig)
+    text = out.getvalue()
+    check("one list, one compared release that names its older version, "
+          "the keys by count, and moved_to counted as not loaded",
+          ("signatures          1   parameter lists (migration 008)" in text,
+           "version_from        1   of the 1 compared release(s) say what "
+           "they were compared" in text,
+           "export_paths on 1 rows, positions on 1, kinds on 0" in text,
+           "moved_to on 0 (1 in the file are not loaded: LOAD_MOVED_TO is "
+           "False)" in text),
+          (True, True, True, True))
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        db.dry_run(changes(), usage, None, releases())
+    check("files made before these columns preview as they did, and the "
+          "new lines say there is nothing of theirs",
+          ("signatures          0   parameter lists (migration 008); no "
+           "data/signatures.csv" in out.getvalue(),
+           "export_paths on 0 rows, positions on 0, kinds on 0" in
+           out.getvalue(),
+           "moved_to on 0 (0 in the file are not loaded" in out.getvalue()),
+          (True, True, True))
+
+
 def main() -> None:
     chg, rel = changes(), releases()
     check("load_releases collapses the duplicate delta 3.2.0 row",
@@ -924,6 +1230,10 @@ def main() -> None:
     case_unknown()
     case_check_schema()
     case_verdicts()
+    case_version_from()
+    case_lists()
+    case_schema_009()
+    case_dry_run_009()
 
     print("\n" + "=" * 60)
     if failures:
