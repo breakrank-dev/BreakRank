@@ -14,10 +14,10 @@ The label is one honest question:
         user_count > 0   ->   label = 1   (someone would feel this change)
         user_count = 0   ->   label = 0   (nobody could)
 
-No hand labelling anywhere. This is called distant supervision, and being
-able to say the words "my label is a proxy, and here is exactly where the
-proxy is wrong" is worth more in an interview than the model itself. The
-two known gaps, found on Day 1 and Day 3, both recorded before anyone asks:
+No hand labelling anywhere. This is called distant supervision: the label
+is a proxy, and knowing exactly where the proxy is wrong matters more than
+the model built on it. The two known gaps, found on Day 1 and Day 3, both
+recorded before anyone asks:
 
   * Deprecation shims: click removed LazyFile from the source but serves it
     through __getattr__, so importers still work. Usage says "depended on",

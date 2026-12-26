@@ -13073,3 +13073,358 @@ The code is as it was: it promises a code that is not 0, and the test
 asks for no more. One comment in main() said that such a run "ends
 there"; it now names the two codes. No line of code changes with it: the
 file before and the file after are the same as syntax trees.
+
+## 43. Four things the ingest dropped, kept (26 Dec)
+
+§38.11 listed what the fixer would do better with data the ingest does
+not keep: the old and new parameter lists of a changed function, the
+place a removed name moved to, `export_paths` in the table's `detail`,
+and griffe's positions for a moved parameter. The catch-up run of §42
+analyses every held release again, so it is the one run that can have
+them for the whole history. This is that change. §42 said it would be
+written in parts, one for each pull request; this part is long enough to
+be a section of its own.
+
+The shapes were agreed between the two sides on 26 Dec, before the code:
+the keys of `detail`, a table for the lists and a column for the older
+version of a pair (the API side's migrations 008 and 009, on main and
+applied the same day), and that `moved_to` is not loaded until a sample
+of it has been read by hand.
+
+Written and tried on Linux on 26 Dec: 2 cores, Python 3.12.3, griffe
+2.3.0, pandas 3.0.5, and a PostgreSQL 16.16 on the same machine. The
+numbers of 43.1 to 43.9 are from there. What was run on the first
+machine is 43.11.
+
+### 43.1 What a run writes now, and what the loader does with it
+
+- changes.csv has three columns more, at its end. `old_position` and
+  `new_position`: where a moved parameter stood and stands. `moved_to`:
+  where a removed name seems to have gone.
+- releases.csv has one column more, `version_from`: the version a
+  compared release was compared with. Until now the pair of a release
+  where nothing broke was written nowhere: changes.csv has no row for
+  it.
+- signatures.csv is new: one row per function with a changed parameter
+  in a pair, with the function's whole parameter list before and after.
+- A folder that a run wrote before this is refused, as a changes.csv
+  with an older header always was. The check now reads the headers of
+  all three files, and `--restart` clears signatures.csv with the rest.
+- ml/db.py puts into `detail`, each only when the file has the value:
+  `export_paths` (a list), `old_position` and `new_position`, `old_kind`
+  and `new_kind`, and `moved_to` once a switch is set (43.3). It writes
+  the lists to the table `signature_change` and the older version to
+  `release.version_from`, where the database has them. On a database
+  without migration 008 or 009 it says so and loads everything else.
+
+What does not change: every column a run wrote before has the value it
+had (43.7). The published data file and scripts/build_bundle.py are as
+they were, and the fixer reads none of the new values yet. The loader
+still deletes no row, and no list.
+
+### 43.2 Positions, kinds and export paths
+
+**Positions.** griffe says where a moved parameter went, in a breakage's
+`details`: `position: from 2 to 3 (+1)`. The ingest kept the one-line
+message, which leaves that out. It is read now, for PARAMETER_MOVED only
+and only in those words. The index is griffe's: the first parameter is
+0, and `self` is counted. So it is not a number to show as it is; the
+API side shows it, if ever, counted from 1 and without `self`. The
+published data file has 6,906 PARAMETER_MOVED rows on 794 functions, and
+none of them says where the parameter went.
+
+A position of 0 is a value. `detail_of` left out every empty value with
+`if v`, which would have left out the first parameter's position with
+them. It now keeps a whole number, 0 included.
+
+**Kinds.** For a parameter that changed kind, griffe's message has both:
+`Parameter kind was changed: positional or keyword -> keyword-only`. All
+596 PARAMETER_CHANGED_KIND messages of the data file read that way (457
+to keyword-only, 139 to positional-only). The loader takes the two out
+of the message, as it does a changed default's two values, and only
+when both are one of griffe's five names. No new column and no re-ingest
+is needed for it.
+
+**Export paths.** `export_paths` has been a column of changes.csv since
+6 Sep and is what the shipped score is computed from (§36.2). It is copied
+into `detail` as a list, so that the table holds what the data file is
+built from.
+
+### 43.3 moved_to: the rule, and two looks at a trial before it was fixed
+
+§38.11 wants it for one thing: a removed name that a release declares
+elsewhere, so that an import can be rewritten.
+
+**The first rule**, as the two sides had put it in words: the new
+version has exactly one object of that name and kind at a path the old
+version did not have. On the 44 packages of 43.7 it gave a value to 103
+of 1,426 removals: kubernetes 90, databricks-sdk 5, h11 2, pytest-cov 2,
+asn1crypto 2, cloudpickle 1, langsmith 1. Two of those that were read:
+
+    databricks.sdk.service.billing.ActionConfiguration.create_time
+        -> databricks.sdk.service.sandbox.Sandbox.create_time
+    h11._events.ConnectionClosed.__repr__
+        -> h11._util.Sentinel.__repr__
+
+A method had been matched, by its name alone, to a method of a class
+that has nothing to do with it. A member of a class is also not a name
+anyone imports, which is what §38.11 asks for.
+
+**The second rule**: only names declared at module level (a function, a
+class, an attribute, a submodule), and only when the old version
+declares exactly one of that name and kind, the removed one, and the new
+version exactly one. 5 of 1,426. One of the five was read as wrong:
+
+    kubernetes 35.0.0 -> 36.0.0
+    kubernetes.client.api.scheduling_v1alpha1_api
+        -> kubernetes_asyncio.client.api.scheduling_v1alpha1_api
+
+Checked in the two sdists: 35.0.0 has one top-level package,
+`kubernetes`; 36.0.0 has two, `kubernetes` and `kubernetes_asyncio`, and
+the module is in the second only. A distribution that ships two trees
+with the same names would get a "move" for every name the first tree
+drops.
+
+**The rule as it is** adds: under the same top-level module. 4 of
+1,426, in two packages:
+
+    pytest-cov 5.0.0 -> 6.0.0
+      pytest_cov.plugin.CoverageError    -> pytest_cov.CoverageError
+      pytest_cov.plugin.PytestCovWarning -> pytest_cov.PytestCovWarning
+    cloudpickle 2.2.1 -> 3.0.0
+      cloudpickle.cloudpickle_fast.dump  -> cloudpickle.cloudpickle.dump
+      cloudpickle.cloudpickle_fast.dumps -> cloudpickle.cloudpickle.dumps
+
+Not one of the four has been checked against its package's source. A
+removed re-export is given none: the object is still declared where it
+was. Names under a package's tests are not counted on either side.
+
+**What this was, and what follows from it.** The rule was changed twice
+after its output on 44 packages had been looked at. No pass mark existed
+then and no sample had been drawn, so nothing was measured and then
+moved. But those 44 packages cannot now be the test of the rule. The
+hand-check therefore draws its sample from the catch-up's rows of
+packages outside these 44, its pass mark is written before anyone
+reads, and both readers read, as in §41.8.
+
+**The switch.** The API puts `moved_to` into the sentence the site
+shows as soon as it is in `detail` (api/services/explanation.py). So
+the ingest writes it into changes.csv and the loader leaves it there:
+`LOAD_MOVED_TO = False` in ml/db.py. That line changes in a pull request
+of its own, after the hand-check has passed and both sides have agreed.
+
+A rule this narrow names few: 4 of 1,426 here. That is the price of
+saying nothing where two readings are possible.
+
+### 43.4 The parameter lists
+
+One list pair per function that has a PARAMETER_* row in a pair of
+versions, however many of its parameters changed: the function's whole
+signature before and after. Each parameter is `{"name", "kind",
+"default"}`, in signature order. `kind` is one of griffe's five names
+(positional-only, positional or keyword, variadic positional,
+keyword-only, variadic keyword). `default` is its source text, or null
+without one. `self` and `cls` are in the list.
+
+Three things that are not as griffe hands them over:
+
+- `*args` and `**kwargs` have no default in any source. griffe gives
+  them `()` and `{}`. They are written as null.
+- A list is written whole or not at all: no list if one of the
+  function's parameters has no kind, or if either side cannot be read.
+- griffe hands over the new function and, on the breakage, the old
+  parameter, which knows its function. A breakage with no old parameter
+  (one that was only added) has nothing of the old function on it, so
+  the old function is then looked up by the same path in the old
+  version.
+
+A run keeps them in signatures.csv as JSON text. The loader sends a list
+only beside a PARAMETER_* row of the same function in the same load, as
+an upsert on the table's key (release, function), and deletes none
+(43.6). The published data file has 10,662 PARAMETER_* rows on 2,543
+functions; one of them, `redis.client.Redis.__init__` from 7.4.1 to
+8.0.0, has 49 such rows and would have one list.
+
+### 43.5 version_from
+
+A run writes it for every release it compared, `analysed` or
+`analysed_clean`, and leaves it empty for every other. It is the older
+side of the pair the runner ran, not something read back out of the
+order of versions.
+
+The loader sends it with the verdict, and the rule for a release already
+in the table is rule B's (§33.9) again:
+
+- today's files compared the release: the column is written, as NULL if
+  the files do not say with what. A releases.csv from before this has no
+  such column, and a clean release from it is written with NULL. Nothing
+  is guessed from the order of its neighbours.
+- the status written is an earlier run's (rule B kept it), or says only
+  that today's run did not compare the release: the column keeps what
+  the table has. The verdict there is still the earlier run's, and so
+  is its older side.
+- a release the files cannot establish (`unknown`): the column is never
+  named.
+- a release whose rows in changes.csv name two older versions, which a
+  file put together from two runs can hold, is given none.
+
+### 43.6 The scripts that delete rows
+
+The loader writes a list only beside a PARAMETER_* row, and deletes
+neither. So when scripts/db_prune.py or scripts/db_drop_versions.py
+deletes rows, it now removes, in the same transaction and after the
+rows, the lists of the releases that lost rows whose function has no
+PARAMETER_* row left there. A function that keeps one such row keeps its
+list, and no other release is looked at. Each dry run counts those lists
+with the rows about to go taken as gone. scripts/db_extras.py, which is
+read only, counts every list in the table that has no such row and
+prints the statement that would remove them, without running it. On a
+database without migration 008 none of the three names the table.
+
+Both deleting scripts run with the owner's connection. The role the
+load job gets may not delete anywhere (43.9).
+
+### 43.7 The 44 packages again: no earlier column changed
+
+The trial of 26 Dec, repeated with this code: every 8th package of the
+published data file by rank from the 4th, 44 packages with 399 held
+releases, each package's held releases analysed again as one chain with
+the runner's own per-package function, and the rows compared with the
+data file's on version_from, export_paths, message, old and new value,
+is_private, module_depth, public_depth, inherited_by and score.
+
+- Before the change (the runner of §42): 3,592 of the 3,592 held rows
+  equal, none missing, none extra. 225.1 seconds of package time.
+- With this code: 3,592 of 3,592 equal, none missing, none extra. 219.6
+  seconds. The 30 releases whose status differs are the same 30 as
+  before, all held as `unknown`: 21 come out as no_baseline, 9 as
+  analysed_clean.
+
+What is new in those rows: both positions on all 1,249 PARAMETER_MOVED
+rows, a 0 among them on 4, and on no row of another kind; `moved_to` on
+4 of the 1,426 OBJECT_REMOVED rows (43.3); 374 lists for the 374
+functions that the 1,689 PARAMETER_* rows are on, none missing and none
+without a row, 566,816 characters of JSON; and a `version_from` on each
+of the 344 compared releases (262 analysed, 82 clean) and on none of the
+other 55.
+
+The trial was run three times, once for each state of the moved_to
+rule: 218.8, 237.5 and 219.6 seconds, with the rows equal each time. The
+second ran while other tests used the same two cores. Between the first
+and the second, pandas in that environment was changed from 3.1.2 to
+3.0.5, the first machine's version.
+
+### 43.8 The tests
+
+Expected values were written before the code ran on them.
+
+- scripts/test_ingest_fields.py is new: 53 checks on a package of four
+  small versions, through the real differ, the runner's per-package
+  function, the files it writes and the loader's reading of them. On its
+  first run 13 of the 53 failed, all from two mistakes in the test
+  itself. One was in its package: a name that 1.0 re-exported from a
+  public function was to become a function of its own, and griffe walks
+  each object once, by its old path, so that row comes only if the
+  re-exporting module is walked first. The function behind it is now
+  private. The other took the rows of two pairs into one table by
+  function and parameter, where the later row replaced the earlier. No
+  expected value about the new columns was wrong. 53 of 53 since, also
+  under griffe 2.2.0 and 2.5.0.
+- scripts/test_ingest_run.py: 79 checks before, 86 now. The stand-in
+  children hand over a list and a version_from, and the real child's
+  case reads both back. 86 of 86 with PYTHONUNBUFFERED set and with it
+  taken out (§42.6), 33 seconds each, and under griffe 2.2.0 and 2.5.0.
+- scripts/test_db_loader.py: 69 before, 87 now. The first run of the new
+  cases ended with an error: the stand-in connection gave no count of
+  lists, and the loader now takes no answer as 0. Then one of the 18 new
+  checks failed, from the test's own data (a list meant for a package
+  the load does not write carried the written package's name).
+- scripts/test_db_drop.py: 59 before, 81 now. Two earlier expected
+  values changed with the code: what `delete()` reports now has the
+  lists in it, and a dry run of db_prune reads the catalogue once more.
+- The other 26 test scripts of the repository end as they do on main,
+  each with the same number of checks, both trees run here with the
+  same interpreter and libraries. One of them, scripts/test_eval_run.py,
+  fails one check here on main as on this branch, a check on the
+  interpreter the tool runs on.
+
+**Each new condition broken once.** 56 conditions of the new code were
+changed one at a time, and the tests run on each: 53 were noticed by a
+check that failed, 3 by a test that ended with an error. The first pass
+had reported one thing more: the unbroken fields test failing 4 checks
+at the end. That was the pass itself. A file changed and put back within
+one second, to the same size, was run from Python's bytecode cache of
+the changed file. Run again with no cache written, all 56 were noticed
+and the four unbroken tests passed.
+
+### 43.9 On a real PostgreSQL 16
+
+A database built from main's nine migrations with the repository's own
+runner, and a role with the rights agreed for the load job: SELECT,
+INSERT and UPDATE on the six data tables and on signature_change, USAGE
+on the four id sequences, and nothing else.
+
+**The fields test's package, loaded as that role.** 25 rows, 4 releases,
+10 lists. The six PARAMETER_MOVED rows have their positions as JSON
+numbers, 0 among them; the two PARAMETER_CHANGED_KIND rows both kinds;
+three rows `export_paths` as an array; no row `moved_to`. The releases
+read 1.0 no_baseline with no older version, 2.0 analysed with 1.0, 3.0
+analysed_clean with 2.0, 4.0 analysed with 3.0. A second load of the
+same files left every count as it was.
+
+**Rule B.** The files of a later run whose window starts at 2.0, which
+call 2.0 no_baseline: 2.0 stayed analysed with its 24 rows and with 1.0
+as its older version.
+
+**Files from before these columns, loaded over that.** 3.0, clean in
+them, went to NULL, as 43.5 says. The six positions left `detail`, since
+a load replaces a row's whole `detail`; the kinds and the export paths
+stayed, both being in the earlier columns. The ten lists stayed. Loading
+the run's own files again brought the positions and 3.0's older version
+back.
+
+**db_prune.** Files in which 2.0 was analysed again with three rows
+fewer (both rows of one function, one of two of another). The dry run:
+3 superseded rows, and 1 list with them. As the load role, `--yes` ended
+with "permission denied for table prediction" and changed nothing. With
+the owner's connection: 3 rows deleted, 1 list removed, the count of 2.0
+set to 21. The function that kept one row kept its list. A second dry
+run had nothing to do.
+
+**db_extras and db_drop_versions.** With two lists left alone by hand,
+in two releases, and one version-string row added to one of the two:
+db_extras counted 2 of 9 and printed the statement. db_drop_versions
+counted 1 row and 1 list in its dry run, and with `--expect 1` deleted
+the row and the one list of the release that lost it. The list of the
+other release stayed, as 43.6 says.
+
+**A database with migrations 001 to 007 only.** The loader said that 008
+and 009 are not applied and loaded the 25 rows, positions included,
+since the keys of `detail` need no migration. The two deleting scripts
+and db_extras said there is no such table and named it in no statement.
+
+**The 44 packages of 43.7, loaded as the load role.** 44 packages, 399
+releases, 3,592 rows, 374 lists, 1.2 seconds, and the same again on a
+second load. Positions on 1,249 of 1,249 PARAMETER_MOVED rows, kinds on
+5 of 5 PARAMETER_CHANGED_KIND rows, `export_paths` on 3,028 rows,
+`moved_to` on none. A `version_from` on all 344 compared releases and on
+no other; the table reads 143 of them analysed and 201 analysed_clean,
+since a release whose only rows were its version strings is written
+clean (§33.5). Read back out of the table, the 374 lists and the 399
+older versions are the files'. No list without a PARAMETER_* row of its
+function, and no such function without a list. signature_change takes
+1,040 kB there, against the breakage table's 4,672 kB.
+
+### 43.10 Left for the next part, and two sentences
+
+Not in this part: the catch-up and the nightly mode, the check of a
+catch-up against the data file and against the table, and griffe pinned
+to 2.3.0 in requirements.txt. They are the next pull request. The data
+file does not carry the new values, and R1 does not read the positions
+(§38.11's fourth point). The sentence templates and docs/api-contract.md
+are the API side's; the keys were sent over as text.
+
+Two sentences in comments that spoke of what would sound good to a
+listener, one in ml/features/labels.py and one in scripts/day1_demo.py,
+are reworded, as one at the top of run_ingest.py was before §42's pull
+request was merged. No code changes with them.
