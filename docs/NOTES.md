@@ -12997,3 +12997,14 @@ opened for the trial, not with a window closed by hand. A kill by the
 kernel or by XProtect was not seen. Rows twice after an end between rows
 and done mark, and two runs in one folder, are open until part b. The
 time of a run of all 500 is not known.
+
+### 42.5 The 79 checks on the first machine (26 Dec)
+
+scripts/test_ingest_run.py was run once on the first machine on 26 Dec,
+in the foreground, from the repository root, at 9f2452e, the fifth
+commit of this branch, with `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python
+scripts/test_ingest_run.py`. It ended at 05:33 IST by that machine's
+clock: 79 checks of 79 in 31 seconds (macOS 27.0.1, Python 3.12.16 in
+.venv, griffe 2.3.0, pandas 3.0.5). Asked about the real data/,
+frozen_reasons() named the same six files as in 42.2; no run was started
+on it, and that session started no ingest.
