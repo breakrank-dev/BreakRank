@@ -572,9 +572,10 @@ def _text(row, field: str) -> str:
 # directory deleted seconds later. The API builds its user-facing sentence
 # out of griffe_message, so left alone this puts a stranger's filesystem
 # layout on the website and tells the reader nothing. Strip it at the
-# boundary rather than at ingest: changes.csv stays a faithful record of
-# what griffe said, and no re-ingest is needed to fix data already
-# collected.
+# boundary rather than at ingest: changes.csv keeps griffe's whole
+# sentence, and no re-ingest is needed to fix data already collected.
+# (Since 25 Dec 2026 the ingest writes the unpack folder as data/sdists
+# in every run, wherever it unpacked: run_ingest.canonical_location.)
 GRIFFE_LOCATION = re.compile(r"^\S*?\.pyi?:\d+:\s*")
 
 # griffe's sentence for a changed default, as the ingest stores it:

@@ -12238,3 +12238,838 @@ built: it is the roadmap's item.
 
 **Still to do.** The tag v0.2.0, on main once the release's pull request
 is merged.
+
+## 42. The ingest, prepared for runs on another machine (24 Dec)
+
+v0.2.0 is tagged (24 Dec, on aa4b00a). The next work is on the data. The
+149 packages of §20 are to be run again, together with the other 351, in
+one run on a larger Linux machine, and after that new releases are to
+come in every night. The order was agreed on 24 Dec: the ingest is
+changed first, then the one catch-up run, then the nightly job. The
+holdout of §22 stays sealed, and stays the set it is: 4,873 rows in 191
+upgrades, fingerprint 9b524ece19cf (§33.3). No new run may change it.
+
+This section is written in parts, one for each pull request.
+
+### 42.1 A fixed list, one process per package, its own folder (24 Dec)
+
+**What stood in the way.** Three things in ml/ingest/run_ingest.py.
+
+- The packages. A run took the first N names of the live list of the
+  most-downloaded packages (hugovk/top-pypi-packages), or of the copy of
+  it in data/ where there was one. The copy is on one machine. Any other
+  machine would download the list of that month: other packages, and
+  other ranks for the same package.
+- The pool. The packages ran in a shared pool of worker processes. When
+  the system kills a worker, Python marks the pool broken and every
+  package still in it fails. That is the `BrokenProcessPool` of §20's
+  149 packages. scripts/ingest_resilient.py already ran each package in
+  a process of its own, for XProtect on the Mac (§18), but as a second
+  script, with the window set to 10 releases where the dataset uses 6.
+- The folder. Every run wrote to data/, and `--restart` deleted
+  changes.csv, releases.csv, failures.csv, packages.csv and done.txt
+  there. On the first machine data/ is the frozen dataset: the files the
+  published data file was built from, and the sealed holdout.
+
+**The list.** ml/ingest/top_packages.txt holds 500 names, one on a line,
+in rank order: the first 500 of the monthly list of 1 Sep 2026 (its
+last_update is 2026-09-01 06:34:08). That this is the list the dataset
+was made from was checked. The published data file,
+fixer/data/breakrank.sqlite, holds 351 packages with their ranks, 1 to
+353 without 225 and 348. All 351 have the same rank in the list of 1
+Sep. In the lists of 1 Jul, 1 Aug, 1 Oct and 1 Nov, 17, 24, 19 and 11 of
+them do. Ranks 225 and 348 are transformers and weaviate-client.
+run_ingest.py reads the file (`get_fixed_packages`) and no longer the
+live list. The usage scan keeps the live list, because it asks who uses
+a symbol today.
+
+**One process per package.** run_ingest.py starts a process for each
+package, in a session of its own, `--workers` of them at a time. A child
+writes its result to a file, and the parent alone writes the run's
+files. When a child is killed the run goes on. The package runs once
+more after all the others, with nothing beside it. Killed again, it is a
+failure row, stage `killed`, with the signal's number, and it is marked
+done. A package past its limit is `timeout`, as before; the parent also
+stops a child that outlives its own alarm by 120 seconds. Ctrl-C stops
+the children too. **Correction (42.2):** in the first pass only, not
+during a second try. Mended there. scripts/ingest_resilient.py is
+removed. The list of packages left out for XProtect (transformers) now
+applies on a Mac only. Until now a Linux run left transformers out
+unless BREAKRANK_NO_SKIP was set.
+
+**A folder of its own.** `--out` names the folder a run writes to;
+without it, data/. Before anything is written or deleted the folder is
+refused if it holds holdout.csv or holdout_manifest.csv, or a
+changes.csv, releases.csv, packages.csv or usage.csv whose sha256 the
+published data file names as its source. `--restart` is refused in the
+same way.
+
+**One release, one row, in any folder.** griffe begins each explanation
+with the file the change was found in, and that path began with
+data/sdists/, where the source was unpacked. With `--out` it would begin
+with the run's folder, and griffe writes a path below the working
+directory relative to it. The stored explanation now names the unpack
+folder as data/sdists in every run, as all earlier rows do. **Correction
+(42.2):** not with the run's folder behind a link, and not with `..` in
+its path. Mended there. Nothing downstream reads that part: ml/db.py
+strips it before the site shows the sentence.
+
+**Tested without network.** scripts/test_ingest_run.py, 45 checks. Its
+children are stand-ins: fine, killed once, killed always, killed with
+source left behind, ended with an error, stopped by their own alarm, or
+never ending. One case interrupts a run and looks for children left
+alive. Then 30 guards were broken one at a time in a copy of the code.
+28 failed a check, 2 stopped the script with an error, none went
+unnoticed.
+
+**Run for real (24 Dec, Linux, 2 cores, 8,023 MB, Python 3.12.3, griffe
+2.5.0).** The runner of aa4b00a and the new one, on the same packages.
+
+- The first 40. changes.csv 965 rows, releases.csv 262, packages.csv 40,
+  failures.csv 5 (numpy, griffe's CyclicAliasError), done.txt 40: the
+  same rows from both. Before the explanation was changed the 965 rows
+  differed in that column and in no other.
+- The first 150, side by side, one worker each. The old runner's worker
+  is one process for the whole run, and it grew: 3,778 MB with 94
+  packages done, 5,219 MB with 105 done. On the 106th, scipy, the kernel
+  killed it for lack of memory. The pool was broken, and scipy and the
+  44 packages after it failed, as in §20. The new runner went through
+  all 150 with no child killed: 5,330 rows in 90 packages, 989 releases,
+  11 failures (griffe, in multiprocess, numpy and sniffio). 3,688 of the
+  rows, in 21 packages, belong to the 45 packages the old run lost. For
+  the 105 packages the old run finished, both give the same rows: 1,642
+  changes, 691 releases, 105 packages, 6 failures.
+- Why the new children are not killed there: each starts empty. Run
+  alone, the child's largest resident memory was 1,092 MB for pandas,
+  1,046 for scipy, 827 for sqlalchemy, 636 for numpy and 300 for
+  botocore.
+- A kill. In a run of the first 12 packages the child at work on
+  setuptools was killed from outside with signal 9. The run went on, ran
+  setuptools again at the end, and gave the rows those 12 packages have
+  in the run of 40: 76 changes, 83 releases, 12 packages.
+
+**What this does not show.** No child of the new runner was killed by
+the kernel: that kill was sent by hand. Nothing was run on macOS when
+this was written. The time of a full run is not known: 150 packages took
+12 minutes 45 seconds with one worker, beside the other run. The window
+is still the last 6 releases as of the day of the run (§15.4), so a run
+today does not give September's rows. That is the next part.
+
+### 42.2 Read again before the push: what was wrong, and the changes (24 and 25 Dec)
+
+The two commits of 42.1 were made on the first machine on 24 Dec,
+29a583f and da1d76b on aa4b00a, and not pushed. There
+scripts/test_ingest_run.py was run once at da1d76b, in the foreground,
+at 19:17 IST: 45 checks of 45 in 6 seconds (macOS 27.0.1, Python 3.12.16
+in .venv, griffe 2.3.0, pandas 3.0.5). No stand-in process and no temp
+folder of a run was left afterwards. The real data/ was refused, for six
+reasons: holdout.csv and holdout_manifest.csv are there, and
+changes.csv, releases.csv, packages.csv and usage.csv are the files the
+data file names as its source. The copy of the monthly list in data/ has
+last_update 2026-09-01 06:34:08, and its first 500 names are those of
+ml/ingest/top_packages.txt. So one line of 42.1 is out of date: the test
+script has run on macOS. No ingest has.
+
+Then the two commits were read again, before the push. The reading had
+six points and fifteen smaller notes, and left one question open. Each
+point and the open question were tried on the committed code before
+anything was changed (Linux, as in 42.1, with stand-in children and no
+network).
+
+**What was wrong.**
+
+- Ctrl-C during a second try. 42.1 says "Ctrl-C stops the children too".
+  That held in the first pass only. A package was killed once and ran
+  again; Ctrl-C then ended the run and left that child alive.
+- Every other way of stopping. The children have sessions of their own,
+  so nothing that is sent to the run reaches them. SIGTERM, which a
+  plain kill sends, ended the run and left 2 children of 2 alive.
+  SIGHUP, a closed terminal: 2 of 2. A run killed outright (signal 9),
+  or ended with Ctrl-backslash: 2 of 2, and still 2 five seconds later.
+- The unpack folder. 42.1 says the stored explanation names it as
+  data/sdists "in every run", and the second commit's message says "the
+  same explanation in any run folder". Not with the run's folder behind
+  a link, and not with `..` in its path: there the explanation began
+  with `real/sdists/` and with the machine's full path. griffe resolves
+  the folder it reads from, and the code compared with the path as it
+  was given. On a Mac the temp folder is behind such a link. The test
+  did not see this, because it resolved its own temp folder first.
+- The refusal. It has six conditions, and two of them had a check:
+  holdout_manifest.csv and changes.csv. holdout.csv, releases.csv,
+  packages.csv and usage.csv had none. The 30 guards of 42.1 broke the
+  look for the holdout's files as a whole and the comparison of hashes
+  as a whole, not the six one by one. So "none went unnoticed" was true
+  of the 30, and four conditions could still have been dropped without a
+  check failing.
+- The test script's header said seven packages and four files. Eight
+  packages run, and five files are checked. (The top comment of
+  run_ingest.py lists the outputs and left packages.csv out; it has it
+  now.)
+- Comments said more than was shown: that this version "survives 500
+  packages" (the largest run of this runner is 150); that a kill by
+  XProtect stops at the child (never tried); that a kill is nearly
+  always memory (reasoned, and the example given was a timeout); and the
+  old sentence on a 300-package run in under twenty minutes, which now
+  stood under the new heading (it was the shared pool).
+
+**The open question: a namespace package.** For a change on a namespace
+package (a folder with no __init__.py) griffe writes the folder as the
+place, and it can write it only relative to the working directory:
+outside it, it raises. Tried with a small package made for this, a
+namespace package that holds another one and loses it in its second
+version, under griffe 2.5.0 and 2.3.0. With the run's folder below the
+working directory: one row, `data/sdists/tiny/1.0/tiny-1.0/tiny/ns2:0:
+<module>: Public object was removed`. With the run's folder outside it:
+no row, and the version pair recorded as failed (stage griffe,
+ValueError), the whole pair and not that row alone. No row of the
+published data file and none of the 5,330 rows of the run of 150 has a
+folder as its place, so this had not happened yet. With --out it could.
+
+Two more faults were found while these were mended. A run started from
+inside its unpack folder gave an explanation with no folder in it
+(`tiny/1.0/...`). And a run that failed itself did not end there. Tried
+with the error of a full disk raised where the first package is marked
+done, and five packages waiting, a second each: all five were started,
+their results were thrown away, and only then did the run end with its
+error (6 children started, 5.6 seconds).
+
+**The changes.**
+
+- The working directory. While a package is analysed, the working
+  directory is the package's own folder in the unpack folder
+  (sdists/<name>), and it is put back afterwards. That folder lies above
+  all of the package's source, so griffe writes every place relative to
+  it, a namespace package's too, and a run meets its source in the same
+  way wherever it writes. It also holds nothing but one folder per
+  version, and that matters: see the run of 80 below. The child no
+  longer imports from the working directory.
+- The location. The path at the start of an explanation, a file or a
+  folder, is made whole again and compared with the resolved unpack
+  folder. A path in that folder is written from data/sdists on. Any
+  other text is left as it is.
+- Stopping. Ctrl-C, SIGTERM and SIGHUP now only leave a note. The run
+  looks for it between packages, so the writing of a package's rows is
+  not interrupted. It then starts nothing new, kills the children that
+  run, and ends. A signal that was being ignored when the run began
+  stays ignored: that is how nohup keeps a run alive. Second tries go
+  the same way as first ones. The command says how many packages were
+  finished and ends with code 130, not 0, so that a script does not go
+  on as it would after a whole run.
+- A run that fails itself kills its children in the same way and ends
+  with its error.
+- A run that is killed outright can do nothing. So each child looks
+  every two seconds whether the process that started it is still its
+  parent. If it is not, the child deletes what it unpacked and ends.
+- The comments now say what was shown and what was reasoned.
+
+**The smaller notes, and what was done.**
+
+- What a child prints was no longer shown, and 42.1 did not say so. A
+  worker of the old pool wrote to the terminal, and an unexpected error
+  showed its traceback with "see traceback above" in the row. Now the
+  output of a child that ends with an error is printed whole, and the
+  row holds its last line. What other children print is not shown; in
+  the real runs of this part neither runner printed anything but its
+  progress lines and its summary.
+- The comparison with the data file was passed over without a word when
+  that file was missing or could not be read. The command now prints a
+  note, and the folder is still checked for the holdout's two files. It
+  is a note and not a refusal.
+- The refusal was in the command only. run() now refuses too, and
+  process_package has no default folder any more, so a direct call
+  cannot unpack into data/sdists and delete there.
+- A folder inside the frozen one is free, and the refusal's message
+  proposes one (data/catchup). Left so on purpose: a run there touches
+  no file that was in data/ before, and git ignores every folder named
+  data.
+- 42.1 says the usage scan keeps the live list. It keeps
+  get_top_packages(), which reads the copy in data/ when there is one
+  and the live list only when there is none. The comment in packages.py
+  called that the current list and is corrected; "a nightly dump" there
+  is now "monthly".
+- The comment on the two sealed files named the wrong writer:
+  holdout.csv is written by ml/features/build.py, the list of pairs by
+  ml/holdout.py.
+- The loader's comment (ml/db.py) said changes.csv stays a faithful
+  record of what griffe said. It now says that the ingest writes the
+  unpack folder as data/sdists. No code of the loader is changed. Its
+  pattern takes off a place that is a .py or .pyi file; a place that is
+  a folder would stay in the sentence. None is in the data.
+- The test called the command with the real child in its refusal checks:
+  a refusal that failed would have started an ingest of two packages.
+  These calls now start stand-ins. And at its end the test stops any
+  stand-in still running, so a failed case leaves none behind.
+- Not changed: a few checks depend on the machine's speed (4 seconds for
+  a stand-in to finish, 10 for a stopped run to end). A FAIL there on a
+  busy machine is still a FAIL of that run.
+
+**The same cases on the new code.** From all four folders (above the
+working directory, behind a link, with `..`, from inside) the
+explanation begins with `data/sdists/tiny/1.0/`. The namespace package
+gives its one row from outside the working directory too, under griffe
+2.5.0, 2.3.0 and 2.2.0. Ctrl-C in a second try, SIGTERM, SIGHUP: 0
+children alive, and the run ended within a second. Killed outright, or
+ended with Ctrl-backslash: 2 alive at that moment, 0 five seconds later.
+Failing itself: 1 or 2 children started and not 6, the error after about
+a second, 0 alive.
+
+**Tested.** scripts/test_ingest_run.py has 67 checks, where it had 45.
+The new ones: each of the six conditions of the refusal alone; run()
+refusing; the data file missing or unreadable, and the command's note;
+no default folder; the row from the four folders, the namespace package
+from two, a version without the package's module, and ten texts through
+the location alone; the working directory put back; what a failed child
+printed; each second try with nothing running beside it; the three
+signals, Ctrl-C twice; Ctrl-C in a second try; a stop while a killed
+package waits; SIGHUP ignored, as under nohup; the run failing itself;
+the run killed outright; the command's last line and exit code; the
+test's own sweep. The script no longer resolves its temp folder. It gave
+67 of 67 on Linux (Python 3.12.3) under griffe 2.5.0, 2.3.0 and 2.2.0,
+with the temp folder behind a link, with the platform set to macOS, and
+started in the background under nohup. That last setting failed at
+first, on an earlier state of this part, and the fault was in the test:
+a script started in the background passes on that Ctrl-C and SIGHUP are
+ignored, and the stop cases send exactly these. The test's run now sets
+the three signals itself.
+
+Then 67 guards were broken one at a time in a copy of the code: 61
+failed a check, 5 stopped the script with an error, 1 kept it from
+ending within 240 seconds, and none went unnoticed. By kind: each of the
+six conditions of the refusal dropped, the two together, the hashes
+together, and the refusal of the command and of run() each switched off
+or moved behind --restart; a missing or broken data file taken for one
+that names nothing, the note left out; each of the three signals left
+unhandled, an ignored one taken over, the note to stop not looked for,
+waiting packages not cancelled, a stopped run taken for a whole one or
+not reported, the handlers not put back; the children not killed, a
+child in the run's own session, not told its parent, not watching, never
+noticing, leaving what it unpacked; run_child leaving its child when
+interrupted; a kill sent to a child that has ended; the source of a
+killed child left behind; a killed package recorded at once, the second
+tries out of order, beside each other or not reported; a kill, an error,
+its message and a timeout each recorded as something else, the parent's
+own limit gone; the working directory not moved, moved one level too
+high or not put back; the unpack folder not resolved, ignored, or given
+back its default; the place not made whole, a folder or a path with a
+space not taken for a place, the run's folder kept in the text; a failed
+child's output not shown; the real child importing from the working
+directory; --out ignored, --restart not deleting, done packages started
+again, a failed package not marked done, the header guard gone; the
+list's limit, its ranks, its comment lines, two names swapped and one
+missing; the command's exit code and its last line after a stop; and the
+XProtect list on every system or deaf to BREAKRANK_NO_SKIP. On an
+earlier state of this part a round of 58 had left two unnoticed. One was
+a check that took the names of the holdout's files from the code it was
+checking; it now names them itself. The other was a guard with nothing
+to see behind it (a stopped run not starting a second try: the try is
+cancelled or killed at once anyway); the guard was taken out.
+
+**Run for real (Linux, 2 cores, 8,023 MB, Python 3.12.3, griffe
+2.5.0).** On 24 Dec, in the evening, on this part as it stood then:
+stopping and the children were as now; the working directory, the folder
+as a place, the note and run()'s refusal came on 25 Dec.
+
+- The first 40, the runner of aa4b00a beside the new one, one worker
+  each. Expected: the same files. They were, byte for byte: 965 changes,
+  262 releases, 40 packages, 5 failures (numpy), 40 done.
+- Stopped with SIGTERM, twice. A run of the first 12, two at once. The
+  signal came with 4 packages done and 2 children at work, the second
+  time with 270 files of idna and urllib3 unpacked. Both times the run
+  said that it was stopping, ended about half a second later with code
+  130, and left no child and nothing in the unpack folder. done.txt held
+  the 4. The same command again did the other 8, and the rows were those
+  the 12 have in the run of 40: 76 changes, 83 releases, 12 packages.
+- Killed outright (signal 9), four times, at different moments. Each
+  time 2 children were alive at the kill and none five seconds later,
+  and nothing was left in the unpack folder; once 1,176 files of
+  setuptools were unpacked at the kill. The run's temp folder
+  (breakrank-ingest-*) stayed each time, twice with the results of
+  children that had finished their package in those seconds. The same
+  command again finished the 12. Expected: the 76, 83 and 12 each time.
+  Three times it was so.
+- The fourth time it was not. The kill came while the run was writing
+  charset-normalizer: its 2 rows were in changes.csv and its 7 in
+  releases.csv, and the package was not yet in packages.csv or done.txt.
+  The second run did the package again, so those 9 rows are there twice.
+  This is not new. The runner of aa4b00a writes in the same order, the
+  rows first and the done mark last, and there Ctrl-C could cut in
+  between as well. The three signals no longer can; a kill still can. It
+  is on the list for part b, which changes what a run keeps. Until then
+  a run that was killed outright is started again with --restart, in its
+  own folder, and not resumed.
+
+On 25 Dec, on the code of this commit:
+
+- The first 80, the runner of aa4b00a beside the new one, one worker
+  each, the new one with its folder named relative to the working
+  directory (`--out runs/first80`). Expected: the same files. A first
+  run was made with the working directory one level higher than now, in
+  the unpack folder of all packages. changes.csv was the same, 1,259
+  rows byte for byte, but one release was not: sniffio 1.0.0 came out
+  analysed and clean, where the old runner has it as failed ("griffe
+  could not load any of ['reserve', 'sniffio'] in both versions").
+  sniffio 0.0.0 has no module of that name. The unpack folder holds a
+  folder sniffio, the package's own, and griffe takes a module's name
+  for a path when such a path is in the working directory. The other way
+  round is worse: a small package whose second version drops the module
+  of its name gave a row for each public object of the first, 2 of 2,
+  where the old code fails the pair. So the working directory went one
+  level down, into the package's own folder, which holds only the
+  versions. Run again: the same five files, byte for byte. 1,259
+  changes, 511 releases, 80 packages, 6 failures (numpy 5, sniffio 1),
+  80 done. The new runner took 6 min 45 s and the old one 5 min 58 s,
+  side by side.
+- Stopped with SIGTERM once and killed outright once, as on 24 Dec, the
+  folder again named relative to the working directory. SIGTERM with 4
+  packages done and 139 files unpacked: the run ended 0.6 seconds later
+  with code 130, left no child and nothing unpacked, and the same
+  command again gave the 76, 83 and 12. Killed with 8 done and 971 files
+  of setuptools unpacked: 2 children alive at the kill, none five
+  seconds later, nothing unpacked left; the same command again gave the
+  76, 83 and 12, each row once.
+
+**For the numbers of 42.1**, what that part left out. Its 45 checks and
+its real runs were made on the machine named above, on 24 Dec. The
+commands: `python ml/ingest/run_ingest.py --packages N --workers 1 --out
+<folder>` for the new runner, and the run_ingest.py of aa4b00a with
+`--packages N --workers 1` and BREAKRANK_NO_SKIP=1 for the old one,
+started in a folder whose data/ held the list of 1 Sep, once for 40
+packages and once for 150. The memory of the old pool's worker and of
+the new child was read with `ps` (resident size) every 3 seconds during
+the run of 150. The peak for one package is the largest resident size of
+the children of a run of that package alone (getrusage). The five
+monthly lists are the versions of top-pypi-packages.min.json in the git
+history of hugovk/top-pypi-packages, committed on the first of July,
+August, September, October and November 2026; the September one is
+6becf8c. The new runner in those runs was the working copy of that day;
+it became da1d76b after them. The 30 guards were counted there and not
+named; this part names its own by kind.
+
+**What this does not show.** No kill by XProtect and no kill by the
+kernel was seen with this runner, as in 42.1. The 67 checks had not run
+on macOS when this was written: 42.3 records that run. A child that ends
+because its run is gone deleted what it had unpacked in the real cases
+above and in the test; more was not tried. In the two seconds before
+such a child notices, a new run in the same folder would work beside it;
+a run started at once after a kill was not tried, and nothing keeps two
+runs out of one folder. When the data file is built anew from new files,
+its manifest no longer names the old ones, and then only the holdout's
+two files mark an old folder. The time of a run of all 500 is not known.
+The window is still the last 6 releases as of the day of the run.
+
+### 42.3 The 67 checks on the first machine (25 Dec)
+
+scripts/test_ingest_run.py was run once on the first machine on 25 Dec,
+in the foreground, from the repository root, at f1aa5bc, the third
+commit of this branch: 67 checks of 67 in 23 seconds (macOS 27.0.1,
+Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5). The real data/ was
+refused again, for the same six reasons as in 42.2. No ingest was run on
+that machine.
+
+### 42.4 Read a third time before the push: a stop that could not print, and the changes (25 Dec)
+
+The third commit of this branch was made on the first machine on 25 Dec,
+f1aa5bc, and 42.3 followed as 5f03e7b. Nothing was pushed. Before the
+test ran there, the third commit was read again: four readers with one
+question each, and after each a second reader who was told to refute
+what the first had found. They read only. 41 findings came back: 40
+confirmed by the second reader, 1 left uncertain, none refuted. Four
+were marked to settle before a push, and 37 are smaller notes. The first
+two of the four were tried here on the files of the third commit before
+anything was changed (Linux, Python 3.12.3, griffe 2.5.0, the test's own
+stand-in children, no network; the working file is not in the
+repository). The other two were read.
+
+**What was wrong.**
+
+- A stop when the run can no longer print. On a stop the run printed
+  "Stopping" first and stopped its children afterwards. When that line
+  cannot be printed the print raises, and everything after it was
+  skipped: the waiting packages stayed in the pool, the children were
+  not killed, and the three signals stayed with the run, where they are
+  only noted. Tried with a run of eight packages, two at once, one of
+  them done and two children that never end, and the stop sent when the
+  output was gone. Output a pipe whose reader has ended, Ctrl-C: 6
+  seconds later the run had not ended and 2 children of 2 were alive.
+  Output through `tee`, with `tee` ended by the same Ctrl-C as a
+  terminal does it: the same. Output a terminal that was closed, Ctrl-C
+  or SIGHUP: the same. With the output open, the same run ended 0.8
+  seconds after the signal and left no child. Watched for 75 seconds,
+  the case of the pipe went on: after a minute the two children came to
+  their own end, the run started the next two packages, and nothing was
+  recorded for the first two, because the run's temp folder, where a
+  child's result is read from, was gone by then. It was on its way
+  through the whole list. So "no child outlives a run", the third
+  commit's own message, did not hold for a closed terminal, which is
+  what SIGHUP stands for, nor for Ctrl-C when the output goes through a
+  program that the same Ctrl-C ends. The second commit printed first as
+  well, and so does the runner of aa4b00a; neither flushes that line,
+  and the third commit does. No check could see it: every stop case of
+  the test kept the run's output open, the one named "SIGHUP, the
+  terminal closed" too, which sent the signal alone; and the real stops
+  of 42.2 were SIGTERM to a run that could still print.
+- The refusal could be passed by a spelling. `--out data/new/..`, with
+  data/new not there: nothing can be read through a folder that does not
+  exist, so no reason was found, and the header guard and the done list
+  saw nothing either. The first file written then made data/new, and
+  from that moment the same path is data/. Tried with a folder that
+  holds a holdout.csv, a changes.csv and a done list of one name: 1
+  reason for the folder, 0 for the same folder typed through `new/..`.
+  run() then ran both packages there, the one that was done too,
+  appended their rows to that changes.csv, and left a folder `new`. The
+  second commit has the same lines. 42.2 says a folder inside the frozen
+  one is free; this was a spelling of the frozen folder itself.
+- "It then starts nothing new" (42.2, on stopping) said more than the
+  code did. A package that waited for its second try was still handed to
+  the pool after the note to stop, and a free thread could start a child
+  for it, which was then killed with the others. Nothing was left and
+  nothing was recorded. It was a sentence that was not exact, and a
+  behaviour with no check.
+- Two conditions that the third commit brought had no check. One: the
+  package's own folder is made together with the folders above it, which
+  is what lets the first package of a new run folder start; the test
+  made that folder itself. The other: the real child takes the folder
+  for the source as a full path before it gives it to its watcher, which
+  deletes there after the child has changed its working directory. No
+  check started the real child; one compared two lines of its text.
+
+**The changes.**
+
+- The children first. When a run is stopped or fails itself, the waiting
+  packages are taken off the pool and the running children are killed
+  before the run says that it was stopped. The line follows: "Stopped:
+  finished packages are saved. Rerun the same command to pick up where
+  you left off." If it cannot be printed, run() still returns that the
+  run was stopped. The command then ends where it prints its summary,
+  with Python's error for an output that is gone and exit code 1: not
+  130, and not 0.
+- A run folder typed with `..` in its path is taken for the folder it
+  will be: the path is resolved, in the one class that names a run's
+  files. So the refusal, the header guard, the done list and every write
+  see the same folder. Other spellings are left as typed, so the
+  messages still show the folder the way it was given.
+- No second try is begun once the run was told to stop. One window is
+  left, and the comment now says it: a thread whose child ends between
+  the signal and the moment the run sees the note, at most half a second
+  later, can take the next waiting package and start a child for it.
+  That child is killed with the others.
+- The three signals are taken over inside the block that puts them back,
+  after the temp folder is made. Before, a run that could not make its
+  temp folder ended with that error and left them taken over: in the
+  process that had called run(), Ctrl-C was from then on only noted, by
+  a run that was no longer there.
+- The children are noted one by one as their packages are handed to the
+  pool. Before, they were noted when the whole list was handed over. If
+  the pool could not take a package midway (the system lets no more
+  threads be started), the stop did not know the children that already
+  ran, and the run waited for each of them to end before it gave its
+  error.
+- Comments now say what the code does: the run's docstring names the
+  main thread (a handler can only be set there; called from another
+  thread, the three signals do what they did before) and that more
+  signals during a stop are only noted, so that a run which hangs while
+  it stops is ended with Ctrl-backslash or kill -9; the watcher's
+  docstring says that its deleting is one attempt and that the dead
+  run's temp folder stays; process_package says that only what goes
+  wrong inside the package is never raised, and names a third way in
+  which griffe depends on the working directory (a relative line of a
+  .pth file in the source is looked up there; in the runner of aa4b00a
+  that was the folder the run was started in); "sniffio 0.0.0 came out
+  analysed and clean" is now the pair 0.0.0 -> 1.0.0; the comment on the
+  loader says that it takes off a place that is a .py or .pyi file and
+  leaves a folder; the top comment counted three design decisions and
+  lists four; the loader's own comment said "since 24 Dec" for what the
+  commit of 25 Dec brought.
+
+**The smaller notes.** Mended, besides the above, in the test: its call
+of the command now refuses to run with the real child, where before only
+the refusal cases set stand-ins and nothing held that; a wait that runs
+out is a failure of its own and no longer passed over; the test's
+clean-up at its end stops a run that a failed case left, before the
+stand-ins, and anything it finds is a failure (it was one printed line,
+and the script still said that all checks passed); the second try's
+process number is read after the run and no longer at a moment when it
+may not be written yet; a data file that can be read and names no file
+is tried, where the header said so and no check did; the header says
+which refusals are tried through the command and which through
+frozen_reasons() alone.
+
+Left as they are, and said here:
+
+- Once a run has stopped its children it puts the three signals back,
+  before it prints its line and returns. A second Ctrl-C about a second
+  after the first can therefore end the command with a traceback in
+  place of its last lines. No child is alive by then.
+- While a run stops, a kill that the system refuses is tried again every
+  0.2 seconds without a word. A handler that was not set from Python
+  (Python inside another program) cannot be put back and would raise at
+  the end of the run.
+- Rows twice (42.2): the cause is any end of the run between a package's
+  rows and its done mark. A kill is one. An error of the run itself at
+  that point is another, a full disk for one, and 42.2 named the kill
+  only. Part b.
+- Two runs in one folder (42.2 names the limit): rows can also come out
+  wrong, not only fail. If one run deletes a package's source while the
+  other reads it, griffe passes over each file it cannot read, and the
+  pair is written with what was left. Part b, with the lock.
+- "The same row in any folder" is shown for changes.csv. A message in
+  failures.csv can still hold the folder of the run, and since the
+  folder is resolved it is the machine's full path: an error of a
+  download or of unpacking names the place it wrote to. The runner of
+  aa4b00a had data/sdists there.
+- The place is found by its shape: text, a colon, digits, a colon, a
+  space. A first line that had this shape without being a place would be
+  rewritten. In the three versions of griffe used here (2.2.0, 2.3.0,
+  2.5.0) the one-line explanation always begins with its place.
+- Not tried: a run folder typed on a Mac in other letter case than it
+  has on disk. If the system then names the working directory in the
+  spelling on disk while the resolved path keeps the typed one, a place
+  in a .py file is still written right and a namespace package's pair
+  fails. Whether the system does that was not looked at: this is the
+  finding left uncertain.
+- A version whose folder is named exactly like one of the package's
+  modules would be taken for that module. None is known.
+- For a package with a module named like a folder of this repository
+  (ml, api, data and so on), the runner of aa4b00a would have read the
+  repository's own folder, and this one does not. So "the same rows as
+  the old runner" is shown for the packages that were run. None of the
+  282 top-level modules in the published data file has such a name.
+- The test's clean-up kills by a process number read from a file, which
+  is safe for as long as the number is not given out again. A few checks
+  depend on the machine's speed, more than 42.2 named: "Ctrl-C, twice"
+  sends the second 0.05 seconds after the first and shows that two in a
+  row end the run like one, not that a second one during the stop is
+  harmless. A broken guard can make the script slow: of the 79 broken
+  below, four kept it going for more than 300 seconds.
+- Not held by any check: a signal that arrives while a package's rows
+  are written; Ctrl-backslash; run() called from another thread.
+
+**Corrections to 42.2 and 42.3.**
+
+- 42.2, "It then starts nothing new": see above.
+- 42.2, "Then the two commits were read again", after the test run of
+  19:17: the reading was made before that run.
+- 42.2, "the smaller notes, and what was done": it names twelve of the
+  fifteen. The other three: the test writes .pyc files into the
+  repository's folders unless PYTHONDONTWRITEBYTECODE=1 is set (the
+  commands used on the first machine set it; nothing in the repository
+  does; git ignores those files); two names in the list are also names
+  the project keeps out of its own texts (they are package names, in
+  data, and stay); the first commit's texts describe what the second
+  brings (nothing to do).
+- 42.2, "Each point and the open question were tried on the committed
+  code": so they were. Not tried there: that four conditions of the
+  refusal had no check, the header's counts and the comments, which were
+  read.
+- 42.2, "the command's last line and exit code": the line is not the
+  last one; the tables and the size on disk follow it.
+- 42.2 gives no day and no command for its 67 of 67 and its round of 67
+  guards. They were run on 25 Dec on the files of the third commit, in
+  the way given under "Tested" here; the round of 58 on the evening of
+  24 Dec, on a working copy that was not yet a commit, as were that
+  evening's real runs. The outputs were kept in the machine's temp
+  folder and are in no file of the repository.
+- 42.2, "the largest run of this runner is 150": that run was made on 24
+  Dec with the second commit's code. With the third commit's code, and
+  with this one, the largest is the first 80. Of the kills of a whole
+  run in 42.2, four were on 24 Dec and one on 25 Dec: the rows came out
+  twice after one of the five.
+- 42.3, "No ingest was run on that machine": in that session. The
+  ingests of September were made on that machine. "The real data/ was
+  refused again": frozen_reasons() named the six files; no run was
+  started.
+
+**Tested.** scripts/test_ingest_run.py has 79 checks, where it had 67,
+in seven cases: 9 on the list, 19 on one run, 6 on the command, 14 on
+the refusal, 9 on the row, 19 on stopping and 3 on the real child.
+Twelve are new: a run that cannot make its temp folder; a resumed run
+with its folder typed through `new/..`; the frozen folder typed that
+way, and that nothing was made in it; the unpack folder made by the
+first call, and a package's folder that a killed try left; the stop with
+the output a dead pipe, and with the terminal closed; a pool that cannot
+take its second package; the command stopped with its output gone; and
+three with the real child. Others now look at more: after a stop, that
+the three signals are put back and that no child was started for the
+package that waited (the test's run writes a package's name to a file
+when a child is started for it); that a killed package is not handed to
+the pool again after a stop; the command's code 130 through its own
+main(), where the check had put a stand-in in run()'s place; a data file
+that can be read and names no file; that all eleven processes of the run
+case are gone.
+
+For the three checks with the real child, the child's own text is
+started as a run starts it, in a pretend repository: its
+ml.ingest.run_ingest is the real module, loaded from its file, with the
+two functions that use the network replaced by an unpack of two tiny
+versions, and everything else of ml is the real code. The folder for the
+source is named relative to the working directory. The child gives the
+row, and when the process that started it is killed outright it ends by
+itself and deletes what it had unpacked. The check that compared two
+lines of the child's text is gone.
+
+Run on 25 Dec with `PYTHONDONTWRITEBYTECODE=1 python
+scripts/test_ingest_run.py` from the repository root: 79 of 79 under
+griffe 2.5.0, 2.3.0 and 2.2.0 (the other versions put first on
+PYTHONPATH), with TMPDIR set to a link to the temp folder, with the
+platform set to macOS, and started in the background under nohup. It
+takes about 33 seconds here. An earlier state of the script, the same
+but for one comparison (below), was also run six times in a row, three
+of them with three busy loops beside it on the two cores: 79 of 79 each
+time.
+
+Then 79 guards were broken one at a time, each in a copy of ml/ and
+scripts/ with one place changed, and the test run on the copy with 300
+seconds allowed: 68 failed a check, 7 stopped the script with an error,
+4 kept it from ending in time, and none went unnoticed. The 67 of 42.2
+are among them, their texts moved where the code moved. The twelve new
+ones: the run saying that it stops before it stops its children; the
+line that it was stopped not protected, and not printed at all; a folder
+typed with `..` taken as typed; a second try begun after a stop; the
+folders above a package's folder not made, and a folder that is there
+taken for an error; the real child taking the folder for the source as
+it is given; the signals taken over before the temp folder is made; the
+children noted only when the whole list is handed over; the handlers put
+back only after a whole run; and, in the test itself, its refusal cases
+run with the real child. The round ran before one last change to the
+test: a comparison of a folder's contents that stopped the script when
+the folder held a folder, and now fails its check. The six guards of the
+refusal were broken again after that change, and the counts above are
+with it. After the round and the real runs below, three comments in
+run_ingest.py were reworded. No line of code changed: the file before
+and the file after are the same once comments and docstrings are taken
+out (compared as syntax trees), and the 79 of 79 above are on the files
+of this commit.
+
+**Run for real (25 Dec, Linux, 2 cores, 8,023 MB, Python 3.12.3, griffe
+2.5.0), on the code of this commit.**
+
+- The first 80, the runner of aa4b00a beside this one, one worker each,
+  from 17:09 to 17:17 IST: `python ml/ingest/run_ingest.py --packages 80
+  --workers 1 --out runs/first80` for this one, its folder named
+  relative to the working directory, and the old run_ingest.py with
+  `--packages 80 --workers 1` and BREAKRANK_NO_SKIP=1, in a folder whose
+  data/ holds the list of 1 Sep. Expected: the same files. They were,
+  byte for byte: 1,259 changes, 511 releases, 80 packages, 6 failures
+  (numpy 5, sniffio 1), 80 done. They are also the files of the
+  morning's run of 80 (42.2). This runner took 8 min 10 s and the old
+  one 7 min 30 s, side by side.
+
+Then six runs of the first 12, two at once (`--packages 12 --workers 2
+--out runs/<name>`), each ended in another way, between 17:18 and 17:22
+IST. Expected each time: no child left, nothing left in the unpack
+folder, and, after the same command again, the rows that the 12 have in
+the run of 80, each once: 76 changes, 83 releases, 12 packages. It was
+so all six times.
+
+- Stopped with SIGTERM, the output going to a file, with 4 packages
+  done, 2 children at work and 174 files unpacked. The run printed
+  "Stopped: ..." and "The run was stopped: 4 of 12 packages were
+  finished in it.", and ended 0.56 seconds after the signal with code
+  130.
+- The output through `tee`, and Ctrl-C sent to the run and to `tee`
+  alike, as a terminal does it, with 4 done and 340 files unpacked. The
+  run ended 0.47 seconds later with code 1: it could not print its
+  summary.
+- The run in a terminal of its own, and the terminal closed, which makes
+  the system send SIGHUP, with 4 done and 61 files unpacked. The run
+  ended 1.0 seconds later with code 1.
+- The reader of the output ended after three lines, as with `| head -3`,
+  and no signal was sent. The run ended 2.2 seconds later with code 1,
+  at the first line it could not print, the progress line of its first
+  finished package. That package was written and marked done, and no
+  child was alive when the run had ended.
+- One child killed by hand (signal 9) while it was at work on
+  setuptools, with 955 files unpacked. The run printed "killed (signal
+  9); it runs once more at the end, alone", went on, ran setuptools
+  again after the others, and ended with code 0 and 12 of 12. This is
+  the second try through the pool, which the kill by hand of 42.1 did
+  not have.
+- The run killed outright (signal 9) with 4 done and 52 files unpacked.
+  2 children were alive at that moment and none five seconds later, and
+  nothing unpacked was left. The run's temp folder stayed, with the
+  results of the two children, which had finished their package in those
+  seconds.
+
+**What this does not show.** Nothing of this commit has run on macOS
+when this is written; 42.5 records the test there. No ingest runs on
+that machine. The stop with a closed terminal was made with a terminal
+opened for the trial, not with a window closed by hand. A kill by the
+kernel or by XProtect was not seen. Rows twice after an end between rows
+and done mark, and two runs in one folder, are open until part b. The
+time of a run of all 500 is not known.
+
+### 42.5 The 79 checks on the first machine (26 Dec)
+
+scripts/test_ingest_run.py was run once on the first machine on 26 Dec,
+in the foreground, from the repository root, at 9f2452e, the fifth
+commit of this branch, with `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python
+scripts/test_ingest_run.py`. It ended at 05:33 IST by that machine's
+clock: 79 checks of 79 in 31 seconds (macOS 27.0.1, Python 3.12.16 in
+.venv, griffe 2.3.0, pandas 3.0.5). Asked about the real data/,
+frozen_reasons() named the same six files as in 42.2; no run was started
+on it, and that session started no ingest.
+
+### 42.6 A correction to 42.4: the exit code when the output is gone (26 Dec)
+
+42.4 says that a stopped run whose output is gone "ends where it prints
+its summary, with Python's error for an output that is gone and exit
+code 1", and it gives code 1 for three real runs: through `tee`, in a
+terminal that was closed, and with the output cut after three lines.
+Those three codes are what the runs gave. As a rule the 1 is wrong. It
+was found on the first machine on the evening of 25 Dec, before the 79
+checks were run there: a small model of the same order of prints,
+standard library only, ended with 120, and with 1 only when Python was
+started unbuffered (-u).
+
+The cause is on the Linux side. The environment of those trials sets
+PYTHONUNBUFFERED=1. That was seen only on 26 Dec; it had not been looked
+for, and the trials of 42.1 to 42.4 are taken to have run with it, which
+their codes fit. On the first machine the variable is not set. An
+unbuffered Python fails at the first line it cannot write, and the
+command ends there with code 1. With Python's own buffering, which the
+documented command has, the text that cannot be written stays in a
+buffer, the flush at exit fails as well, and Python then ends with 120,
+whatever the code was to be.
+
+Tried on Linux on 26 Dec with the files of the fifth commit, each case
+with the variable taken out and with it set (2 cores, Python 3.12.3,
+griffe 2.5.0). Expected: 120 and 1 where the output is gone, 130 where
+it is not, and nothing else different.
+
+- The command with stand-in children, stopped with one package finished
+  and two children that never end. Output to a file: 130 both ways.
+  Output a pipe whose reader has ended: 120 with Python's own buffering,
+  1 unbuffered. Output a terminal that was closed: 120 and 1. Each ended
+  0.7 or 0.8 seconds after the signal.
+- The three real runs of 42.4 again (`--packages 12 --workers 2 --out
+  runs/<name>`, 13:50 to 13:53 IST). Through `tee`, Ctrl-C to both: 120
+  after 0.73 seconds with Python's own buffering, 1 after 0.65
+  unbuffered. The terminal closed: 120 after 1.43 seconds, 1 after 0.90.
+  The output cut after three lines: 120 and 1.
+- In all twelve no child was left. After the same command again, each of
+  the six real runs had the rows of an unbroken run of the 12 made the
+  same day, each once: 76 changes, 83 releases, 12 packages.
+- scripts/test_ingest_run.py: 79 of 79 with the variable set and with it
+  taken out, 33 seconds each.
+
+So, in place of the sentence of 42.4: a stopped run whose output is gone
+ends with a code that is neither 0 nor 130. It is 120 with Python's own
+buffering and 1 when Python runs unbuffered. With its own buffering and
+a pipe the command does not end where it prints its summary: the summary
+goes into the buffer, and the command ends at its exit. The cut output
+differs in the same way. Unbuffered, the reader had its three lines
+before any package was through, and the run ended at its first progress
+line, as 42.4 says. With Python's own buffering those lines reach the
+reader only together with the first progress line, and the run ended at
+the second.
+
+Nothing else in 42.1 to 42.4 was found to depend on this. The 79 checks
+hold the rows, the stopping and the kills, and they pass both ways here
+and, without the variable, on the first machine (42.5). The child's own
+code prints nothing, so what a failed child leaves as its last line does
+not depend on it either.
+
+The code is as it was: it promises a code that is not 0, and the test
+asks for no more. One comment in main() said that such a run "ends
+there"; it now names the two codes. No line of code changes with it: the
+file before and the file after are the same as syntax trees.

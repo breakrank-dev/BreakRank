@@ -18,7 +18,7 @@ import pathlib
 
 import httpx
 
-# The dataset is a nightly dump of PyPI download counts, published by hugovk.
+# The dataset is a monthly dump of PyPI download counts, published by hugovk.
 # Two URLs for the same file. The first is the official home; the second is the
 # raw file in the GitHub repo behind it. Some networks block one but not the
 # other, so we try them in order.
@@ -74,6 +74,33 @@ def get_top_packages(limit: int = 2000, use_cache: bool = True) -> list[dict]:
         {"name": r["project"], "downloads": r["download_count"], "rank": i + 1}
         for i, r in enumerate(rows[:limit])
     ]
+
+
+# The list the ingest runs on. Its own first lines say where it comes from.
+FIXED_LIST = pathlib.Path(__file__).with_name("top_packages.txt")
+
+
+def get_fixed_packages(limit: int | None = None) -> list[dict]:
+    """
+    Return the first `limit` packages of the list kept in the repository,
+    rank 1 first, or all of them when no limit is given.
+
+    Each item looks like:
+        {"name": "boto3", "rank": 1}
+
+    The ingest (run_ingest.py) uses this list and not get_top_packages().
+    The live list changes every month, so two runs a month apart would
+    work on different packages and give one package two different ranks.
+    The usage scan keeps get_top_packages(), which reads the copy in
+    data/ when there is one and the live list only when there is none.
+    """
+    lines = FIXED_LIST.read_text(encoding="utf-8").splitlines()
+    names = [line.strip() for line in lines]
+    names = [n for n in names if n and not n.startswith("#")]
+    if limit is not None and not 1 <= limit <= len(names):
+        raise ValueError(f"the fixed list holds {len(names)} packages; "
+                         f"{limit} were asked for")
+    return [{"name": n, "rank": i + 1} for i, n in enumerate(names[:limit])]
 
 
 if __name__ == "__main__":

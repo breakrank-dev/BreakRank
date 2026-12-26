@@ -1,25 +1,32 @@
 """
 The real ingest pipeline — Track A at scale.
 
-day1_demo.py proved the idea on 6 packages. This is the version that survives
-300 packages: it resumes after a crash, cleans up after itself so your disk
+day1_demo.py proved the idea on 6 packages. This is the version for the 500
+of the list: it resumes after a crash, cleans up after itself so your disk
 does not fill, and records every failure with a reason instead of losing it.
 
     python ml/ingest/run_ingest.py --packages 50
-    python ml/ingest/run_ingest.py --packages 300 --workers 8
+    python ml/ingest/run_ingest.py --packages 500 --workers 3 --out data/catchup
     python ml/ingest/run_ingest.py --packages 300 --restart
 
-Outputs, all under data/ (which is gitignored):
+The packages are the first N of the list kept in the repository
+(ml/ingest/top_packages.txt), so every run works on the same packages
+with the same ranks.
+
+Outputs, all in one folder (--out; by default data/, which is gitignored).
+A folder that holds the sealed holdout, or a file the published data was
+built from, is refused: a run never writes into the frozen dataset.
 
     changes.csv           one row per candidate breaking change
     releases.csv          one row per release CONSIDERED, with a status —
                           including the ones where nothing broke, which
                           changes.csv cannot express
+    packages.csv          one row per package: its rank and its repository
     failures.csv          one row per thing that went wrong, with a reason
     done.txt              packages already processed — this is the resume file
 
-Three design decisions worth understanding, because an interviewer will ask
-why a data pipeline looks like this:
+Four design decisions are worth understanding, because they explain why
+a data pipeline looks like this:
 
 1. RESUMABLE. 300 packages is over an hour. Laptops sleep, wifi drops,
    Ctrl-C happens. Every finished package is appended to done.txt, and a
@@ -29,11 +36,23 @@ why a data pipeline looks like this:
    would be several GB. Each package's source is deleted the moment its
    diffs are written, so peak disk stays at roughly one package.
 
-3. PARALLEL. Packages do not depend on each other, and each one is part
-   waiting on PyPI and part burning CPU in griffe. Separate processes
-   (not threads — griffe parsing holds the GIL) cut a 300-package run
-   from about an hour to well under twenty minutes. Workers return rows;
-   only the parent writes files, so the CSVs can never interleave.
+3. PARALLEL, ONE PROCESS PER PACKAGE. Packages do not depend on each
+   other, and each one is part waiting on PyPI and part burning CPU in
+   griffe. Separate processes (not threads — griffe parsing holds the GIL)
+   cut a 300-package run from about an hour to well under twenty minutes.
+   That was the shared pool of before 24 Dec 2026; how long this runner
+   takes for the 500 has not been measured.
+   Each package gets a process of its own, started for it alone. When
+   that process is killed, only that package is lost: the run goes on,
+   tries the package once more at the end with nothing running beside
+   it, and records a failure if it is killed again. This is shown for a
+   kill by hand (signal 9); the kernel's kill for lack of memory is the
+   same signal to one process. No child outlives the run: a run that is
+   stopped or fails stops its children, and the child of a run that was
+   killed ends by itself. With the shared pool a kill broke the pool for
+   the packages still in it: the 149 `BrokenProcessPool` failures of
+   NOTES §20. Workers return rows; only the parent writes files, so the
+   CSVs can never interleave.
 
 4. LOGS FAILURES AS DATA. Not printed and forgotten — written to a CSV with
    a stage and an error type, so you can group them and find the single fix
@@ -42,30 +61,52 @@ why a data pipeline looks like this:
 
 import argparse
 import concurrent.futures as cf
+import hashlib
+import json
 import os
 import pathlib
+import re
 import shutil
 import signal
+import sqlite3
+import subprocess
 import sys
+import tempfile
+import threading
 import time
-import traceback
 
 import pandas as pd
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 
 from ml.ingest.api_extract import diff_series, resolve_layout  # noqa: E402
 from ml.ingest.download import (download_and_extract,  # noqa: E402
                                 list_releases_with_meta)
-from ml.ingest.packages import get_top_packages          # noqa: E402
+from ml.ingest.packages import get_fixed_packages        # noqa: E402
 
+# Where a run writes when no --out is given.
 DATA = pathlib.Path("data")
-CHANGES = DATA / "changes.csv"
-RELEASES = DATA / "releases.csv"
-FAILURES = DATA / "failures.csv"
-PACKAGES = DATA / "packages.csv"
-DONE = DATA / "done.txt"
-SDISTS = DATA / "sdists"
+
+
+class RunFiles:
+    """The files of one run. They all live in one folder (--out)."""
+
+    def __init__(self, out: pathlib.Path):
+        out = pathlib.Path(out)
+        # A path with .. in it is taken for the folder it will be. As
+        # typed, data/new/.. names nothing while data/new is missing,
+        # and names data/ as soon as the first file written has made
+        # data/new. The folder that is checked has to be the folder
+        # that is then written to (NOTES 42.4).
+        self.out = out.resolve() if ".." in out.parts else out
+        self.changes = self.out / "changes.csv"
+        self.releases = self.out / "releases.csv"
+        self.failures = self.out / "failures.csv"
+        self.packages = self.out / "packages.csv"
+        self.done = self.out / "done.txt"
+        self.sdists = self.out / "sdists"
+
 
 CHANGE_COLS = [
     "package", "package_rank", "version_from", "version_to", "symbol", "kind",
@@ -137,9 +178,29 @@ DOWNLOAD_THREADS = 4
 # the two are concatenated. Recorded as a `skipped` failure row so the
 # omission is visible in the data, never a silent gap. NOTES §18.
 #
-# Set BREAKRANK_NO_SKIP=1 to ignore this list (e.g. when running on Linux,
-# where nothing here applies and transformers should be processed normally).
+# The list applies on macOS only. Until 24 Dec 2026 it applied on every
+# system unless BREAKRANK_NO_SKIP=1 was set, so a Linux run that forgot
+# the variable left transformers out. BREAKRANK_NO_SKIP=1 still switches
+# the list off on a Mac.
 XPROTECT_BLOCKED = {"transformers"}
+
+
+def xprotect_skip() -> set[str]:
+    """The packages to leave out on this system."""
+    if sys.platform != "darwin" or os.environ.get("BREAKRANK_NO_SKIP"):
+        return set()
+    return set(XPROTECT_BLOCKED)
+
+
+# The files that mark a folder as the frozen dataset: the sealed holdout,
+# written by ml/features/build.py, and the list of its version pairs,
+# written once by ml/holdout.py when build.py calls it. The guard goes by
+# the two names and opens neither file.
+SEALED_FILES = ("holdout.csv", "holdout_manifest.csv")
+
+# The published data file. Its manifest records the sha256 of the four
+# files it was built from (scripts/build_bundle.py).
+BUNDLE = ROOT / "fixer" / "data" / "breakrank.sqlite"
 
 
 # --------------------------------------------------------------- small helpers
@@ -153,21 +214,125 @@ def append_rows(path: pathlib.Path, rows: list[dict], columns: list[str]) -> Non
     df.to_csv(path, mode="a", header=not path.exists(), index=False)
 
 
-def load_done() -> set[str]:
-    if not DONE.exists():
+def load_done(done: pathlib.Path) -> set[str]:
+    if not done.exists():
         return set()
-    return {line.strip() for line in DONE.read_text().splitlines() if line.strip()}
+    return {line.strip() for line in done.read_text().splitlines() if line.strip()}
 
 
-def mark_done(package: str) -> None:
-    DONE.parent.mkdir(parents=True, exist_ok=True)
-    with DONE.open("a") as f:
+def mark_done(done: pathlib.Path, package: str) -> None:
+    done.parent.mkdir(parents=True, exist_ok=True)
+    with done.open("a") as f:
         f.write(package + "\n")
+
+
+def published_hashes(bundle: pathlib.Path | None = None) -> dict[str, str] | None:
+    """
+    sha256 -> file name, for the files the published data was built from.
+
+    None when the data file is not there or cannot be read. Then no file
+    can be compared with it, only the holdout's two names protect a
+    folder, and main() says so.
+    """
+    bundle = BUNDLE if bundle is None else pathlib.Path(bundle)
+    if not bundle.exists():
+        return None
+    # Read-only, and as a URI so that a path with a space in it still opens.
+    uri = bundle.resolve().as_uri() + "?mode=ro"
+    try:
+        con = sqlite3.connect(uri, uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        rows = dict(con.execute("SELECT key, value FROM manifest").fetchall())
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+    return {value: rows.get("source_" + key[len("sha256_"):], key)
+            for key, value in rows.items() if key.startswith("sha256_")}
+
+
+def frozen_reasons(out: pathlib.Path,
+                   bundle: pathlib.Path | None = None) -> list[str]:
+    """
+    Why `out` must not be written to: one line per reason, none if it is free.
+
+    THE FROZEN DATASET IS NOT A PLACE TO RUN. The sealed holdout and every
+    number in the write-up are counted on one set of files, which exists
+    on one machine and is not in git. A run appends to changes.csv, and
+    --restart deletes it. So a folder is refused when it holds the
+    holdout's files, or a file whose sha256 the published data file names
+    as its source. Checked before anything is written or deleted, by
+    main() and again by run().
+
+    Only the folder itself is looked at, not a folder above it: a new
+    folder inside the frozen one (data/catchup) is free, and a run there
+    touches no file that was in data/ before. A folder typed with .. in
+    its path is looked at as the folder it names once every folder on
+    the way exists (RunFiles), so data/new/.. is data/ here too.
+    """
+    bundle = BUNDLE if bundle is None else pathlib.Path(bundle)
+    files = RunFiles(out)
+    reasons = [f"{files.out / name} is there: this folder holds the sealed "
+               f"holdout" for name in SEALED_FILES
+               if (files.out / name).exists()]
+    known = published_hashes(bundle) or {}
+    for path in (files.changes, files.releases, files.packages,
+                 files.out / "usage.csv"):
+        if known and path.exists():
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if digest in known:
+                reasons.append(f"{path} is a file the published data was "
+                               f"built from ({bundle.name}: {known[digest]})")
+    return reasons
 
 
 def short(e: Exception, limit: int = 200) -> str:
     """One-line error message, no newlines, safe for a CSV cell."""
     return " ".join(str(e).split())[:limit]
+
+
+# griffe starts every explanation with the file it found the change in,
+# and that path starts with the folder the source was unpacked into:
+#   data/sdists/requests/2.34.0/.../adapters.py:193: HTTPAdapter.max_retries: ...
+# With --out the folder is no longer always data/sdists, and the same
+# release would give a different row in every run folder. So the stored
+# text names the folder the way every run before 24 Dec 2026 did, and a
+# row does not depend on where the run wrote. ml/db.py takes the place
+# off before the site shows the sentence when the place is a .py or
+# .pyi file. A place that is a folder (below) stays in the sentence:
+# the loader's pattern does not know it yet.
+CANONICAL_SDISTS = "data/sdists"
+
+# The location at the start of an explanation: a path, a colon, the line
+# number, a colon. The path is a .py or .pyi file, or a folder when the
+# change is on a namespace package (a folder with no __init__.py).
+LOCATION = re.compile(r"(.*?):\d+: ")
+
+
+def canonical_location(explanation: str, sdists: pathlib.Path,
+                       cwd: pathlib.Path) -> str:
+    """
+    `explanation` with the unpack folder written as data/sdists.
+
+    `sdists` is the unpack folder, resolved, and `cwd` the working
+    directory. griffe resolves the folder it reads from: a link is
+    followed and `..` is taken out. It then writes a file that lies
+    below the working directory relative to it, and any other file in
+    full. So the path is made whole again first. If the file then lies
+    in the unpack folder, data/sdists is written in the folder's place.
+    Any other text is returned as it came.
+    """
+    found = LOCATION.match(explanation)
+    if not found:
+        return explanation
+    try:
+        inside = (cwd / found.group(1)).relative_to(sdists)
+    except ValueError:
+        return explanation
+    return (CANONICAL_SDISTS + "/" + inside.as_posix()
+            + explanation[found.end(1):])
 
 
 # ------------------------------------------------------------------ one package
@@ -192,17 +357,43 @@ def _alarm(_sig, _frame):
     raise PackageTimeout()
 
 
-def process_package(name: str, rank: int, n_versions: int,
-                    timeout_s: int = 1800) -> tuple[list[dict], list[dict]]:
+def process_package(
+        name: str, rank: int, n_versions: int, timeout_s: int,
+        sdists: pathlib.Path,
+) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
     """
     Diff every consecutive version pair of one package.
 
-    Returns (rows, failures) and writes nothing. The caller does all the
-    file I/O, which is what lets several of these run in parallel processes
-    without two workers appending to the same CSV at the same time.
+    Returns (rows, failures, package metadata, releases) and writes no
+    output file. The caller does all the file I/O, which is what lets
+    several of these run in parallel processes without two workers
+    appending to the same CSV at the same time. The downloaded source goes
+    under `sdists` and is deleted before this returns. The folder has to
+    be named: there is no default, so that a direct call cannot unpack
+    into the frozen dataset's data/sdists and delete there.
 
-    Never raises except on timeout — a package that explodes is recorded
-    and the run continues. That is the whole point.
+    THE WORKING DIRECTORY IS THE PACKAGE'S OWN FOLDER, sdists/<name>,
+    while the package is analysed, and is put back afterwards. griffe
+    depends on the working directory in three ways. It writes the place
+    of a change relative to it when the place lies below it, and for a
+    namespace package (a folder with no __init__.py) it can do nothing
+    else: outside the working directory it raises, and the whole version
+    pair is lost. It takes a module's name for a path when a file or
+    folder of that name is in the working directory. And it looks there
+    for what a relative line of a .pth file names. sdists/<name> is
+    above all of the package's source, so nothing raises, and it holds
+    one folder per version and nothing else, so a module's name or a
+    .pth line finds something there only if a version is named exactly
+    like it. One level up, in sdists, the folder <name> was taken for
+    the module <name> in any version that has no such module: sniffio
+    0.0.0 has none, and its pair 0.0.0 -> 1.0.0 came out analysed and
+    clean where it has to fail (NOTES 42.2).
+
+    A package that explodes is recorded and the run continues: nothing
+    that goes wrong inside the package is raised here, except the
+    timeout. That is the whole point. What can raise is the package's
+    folder itself, when it cannot be made or entered, or the folder the
+    call was made in, when that is gone.
 
     THE TIMEOUT, added after the Day-2 300-package run. cython alone burned
     26 minutes and transformers 25, and because they were still going after
@@ -235,22 +426,29 @@ def process_package(name: str, rank: int, n_versions: int,
     The failure row records it, so the loss is visible in failures.csv
     rather than invisible in changes.csv.
     """
+    unpacked = pathlib.Path(sdists).resolve()
+    own = unpacked / name
+    own.mkdir(parents=True, exist_ok=True)
+    before = os.getcwd()
     signal.signal(signal.SIGALRM, _alarm)
     signal.alarm(timeout_s)
     try:
-        return _process_package(name, rank, n_versions)
+        os.chdir(own)
+        return _process_package(name, rank, n_versions, unpacked)
     finally:
         signal.alarm(0)
-        shutil.rmtree(SDISTS / name, ignore_errors=True)
+        os.chdir(before)
+        shutil.rmtree(own, ignore_errors=True)
 
 
 def _process_package(
-        name: str, rank: int, n_versions: int,
+        name: str, rank: int, n_versions: int, sdists: pathlib.Path,
 ) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
     failures: list[dict] = []
     meta: list[dict] = []
     rels: list[dict] = []
-    base = SDISTS / name
+    base = sdists / name
+    cwd = pathlib.Path.cwd()
 
     # --- stage 1: what versions exist? -------------------------------------
     # One PyPI request gives both the release list and the package metadata
@@ -399,6 +597,8 @@ def _process_package(
                 r["version_from"] = vf
                 r["version_to"] = vt
                 r["released_at"] = uploaded[vt][:10]
+                r["explanation"] = canonical_location(r["explanation"],
+                                                      sdists, cwd)
             rows.extend(found)
             # n_changes belongs to the PAIR (vf -> vt) and is filed under
             # vt: "what breaks if you upgrade TO this".
@@ -412,27 +612,410 @@ def _process_package(
     return rows, failures, meta, rels
 
 
+# ---------------------------------------------- one package, in its own process
+
+# What a child runs: process_package for ONE package, and the four result
+# lists written to a file as JSON. The parent reads that file. A child
+# never touches the run's CSVs.
+WORKER = r'''
+import json, pathlib, sys
+# No import from the working directory: process_package moves it to
+# where downloaded source is unpacked.
+sys.path[:] = [sys.argv[1]] + [p for p in sys.path if p not in ("", ".")]
+from ml.ingest.run_ingest import PackageTimeout, process_package, watch_parent
+name, rank = sys.argv[2], int(sys.argv[3])
+n_versions, timeout_s = int(sys.argv[4]), int(sys.argv[5])
+sdists, result = pathlib.Path(sys.argv[6]).resolve(), sys.argv[7]
+watch_parent(int(sys.argv[8]), sdists / name)
+try:
+    rows, failures, meta, rels = process_package(
+        name, rank, n_versions, timeout_s, sdists)
+    payload = {"status": "ok", "rows": rows, "failures": failures,
+               "meta": meta, "rels": rels}
+except PackageTimeout:
+    payload = {"status": "timeout"}
+with open(result, "w", encoding="utf-8") as f:
+    json.dump(payload, f)
+'''
+
+# How long past its own alarm a child may live before the parent kills it.
+# The alarm inside the child (process_package) is the real limit. This one
+# only catches a child stuck where the alarm cannot reach it.
+GRACE_S = 120
+
+_children: set[subprocess.Popen] = set()
+_children_lock = threading.Lock()
+
+
+def kill_group(p: subprocess.Popen) -> None:
+    """Kill one child that still runs, and whatever it started."""
+    if p.returncode is not None:        # ended and collected: its number
+        return                          # may belong to another process now
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def kill_children() -> None:
+    """
+    Kill every child still running. For a run that is stopped.
+
+    The children are those of this process: one run at a time.
+    """
+    with _children_lock:
+        running = list(_children)
+    for p in running:
+        kill_group(p)
+
+
+def watch_parent(parent: int, leftover: pathlib.Path) -> None:
+    """
+    Called by a child: end this process when the run that started it is
+    gone.
+
+    A child has a session of its own, so what ends the run does not end
+    the child with it: not Ctrl-C, not a closed terminal, not a kill.
+    The run stops its children itself when it can (see `run`). When it
+    cannot, because it was killed outright, the child notices here that
+    its parent is no longer the process that started it, deletes what
+    it had unpacked and exits. It looks every two seconds, from the
+    moment the child's imports are done.
+
+    `leftover` is the package's folder as a full path, because the
+    child changes its working directory while it works. The deleting
+    is one attempt: a download that is still being unpacked at that
+    moment can leave a file. The temp folder of the dead run stays
+    too; nothing reads it again.
+    """
+    def watch() -> None:
+        while os.getppid() == parent:
+            time.sleep(2)
+        shutil.rmtree(leftover, ignore_errors=True)
+        os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def run_child(pkg: dict, n_versions: int, timeout_s: int,
+              sdists: pathlib.Path, tmp: pathlib.Path,
+              worker: str = WORKER) -> tuple[str, dict]:
+    """
+    Run one package in a process of its own. Returns (status, payload).
+
+    status is one of
+        ok       payload holds rows, failures, meta and rels
+        timeout  the package ran past its limit
+        killed   the system killed the process; payload["signal"] is the
+                 signal's number
+        error    the process ended without a result; payload["message"]
+                 is the last line it printed
+
+    THE CHILD GETS A SESSION OF ITS OWN, as it had in
+    scripts/ingest_resilient.py. NOTES §18 has XProtect's kill on a Mac
+    as a signal 9 to the whole process group, and a session of its own
+    puts the child in a group of its own. What is shown: when the
+    child's process is killed (signal 9, by hand, in a real run on
+    Linux), the run goes on and only that package is tried again
+    (NOTES 42.1, and 42.4 for the runner as it is now, where the second
+    try goes through the pool). The kernel's kill for lack of memory is
+    that same signal to one process. A kill by XProtect has not been
+    tried with this runner: transformers, the package that set it off,
+    is still left out on a Mac. The other side of a session of its own
+    is that nothing sent to the run reaches the child, so the run has
+    to stop its children itself (see `run`).
+    """
+    name = pkg["name"]
+    result = tmp / f"{name}.json"
+    result.unlink(missing_ok=True)
+    cmd = [sys.executable, "-c", worker, str(ROOT), name, str(pkg["rank"]),
+           str(n_versions), str(timeout_s), str(sdists), str(result),
+           str(os.getpid())]
+    p = subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, errors="replace")
+    with _children_lock:
+        _children.add(p)
+    try:
+        try:
+            printed, _ = p.communicate(timeout=timeout_s + GRACE_S)
+        except subprocess.TimeoutExpired:
+            kill_group(p)
+            p.communicate()
+            return "timeout", {}
+        except BaseException:
+            # An interrupt reached this thread while it waited. That is a
+            # direct call from the main thread: in a run this is a pool
+            # thread, and the run's handlers only leave a note. The child
+            # did not get the interrupt, having a session of its own, so
+            # it is stopped here, before it is taken off the list of
+            # running children below.
+            kill_group(p)
+            p.communicate()
+            raise
+        if p.returncode < 0:
+            return "killed", {"signal": -p.returncode}
+        if p.returncode == 0 and result.exists():
+            payload = json.loads(result.read_text(encoding="utf-8"))
+            return payload.pop("status"), payload
+        lines = [line for line in printed.splitlines() if line.strip()]
+        return "error", {"message": lines[-1] if lines else
+                         f"exit code {p.returncode}, nothing printed",
+                         "printed": printed}
+    finally:
+        with _children_lock:
+            _children.discard(p)
+        result.unlink(missing_ok=True)
+        # A child that was killed never reached its own clean-up.
+        shutil.rmtree(sdists / name, ignore_errors=True)
+
+
+def failure(name: str, stage: str, error_type: str, message: str,
+            detail: str = "") -> dict:
+    return {"package": name, "stage": stage, "detail": detail,
+            "error_type": error_type, "message": message}
+
+
+def run(packages: list[dict], files: RunFiles, n_versions: int = 6,
+        workers: int = 1, timeout_s: int = 1800,
+        worker: str | None = None) -> dict:
+    """
+    Process `packages`, each in a process of its own, and write the run's
+    files. Returns what happened: the number of packages finished, the
+    rows written, the names that timed out, were killed, ended in an
+    error, or were killed once and fine on the second try, and whether
+    the run was stopped before its end.
+
+    A KILLED PACKAGE IS TRIED ONCE MORE, ALONE. This is reasoned, not
+    measured: if the kill was for lack of memory, the package has the
+    most room when nothing runs beside it. The like case for time is
+    measured: transformers timed out beside nine others and finished in
+    3.1 minutes by itself (the note on the timeout above). So a killed
+    package is not written off in the first pass. It waits until every
+    other package is through and runs again with nothing beside it.
+    Killed a second time, it is a failure row with the signal's number,
+    and the run still ends normally.
+
+    NO CHILD OUTLIVES THE RUN. A run that is stopped (Ctrl-C, SIGTERM,
+    SIGHUP) or that fails itself kills the children that are running
+    before it ends, and before it says that it was stopped: the output
+    may be gone by then. A run that is killed outright cannot do that,
+    and then each child ends by itself (watch_parent). The three
+    signals are taken over only when run() is called in the main
+    thread, the one place where Python lets a handler be set; called
+    from another thread, a signal does what it did before. While a run
+    stops, more of the three are only noted: one that hangs there is
+    ended with Ctrl-backslash or kill -9, and its children then end by
+    themselves.
+
+    The frozen dataset is refused here too, not only by main(), so that
+    a call from other code cannot write into it either.
+    """
+    reasons = frozen_reasons(files.out)
+    if reasons:
+        raise ValueError("a run does not write into the frozen dataset: "
+                         + "; ".join(reasons))
+    total = len(packages)
+    counts = {"finished": 0, "rows": 0, "timeout": [], "killed": [],
+              "error": [], "second_try": [], "interrupted": False}
+    started = time.time()
+
+    def record(pkg: dict, status: str, payload: dict) -> None:
+        name = pkg["name"]
+        rows, failures, meta, rels = [], [], [], []
+        if status == "ok":
+            rows, failures = payload["rows"], payload["failures"]
+            meta, rels = payload["meta"], payload["rels"]
+        elif status == "timeout":
+            # Expected for a handful of giants. Data, not a crash.
+            failures = [failure(name, "timeout", "Timeout",
+                                f"exceeded {timeout_s}s")]
+        elif status == "killed":
+            failures = [failure(
+                name, "killed", "KilledBySignal",
+                "the package's process was killed twice, the second time "
+                "with nothing running beside it",
+                detail=f"signal {payload['signal']}")]
+        else:
+            # A bug in our own code, not in the package. What the child
+            # printed, its traceback, is shown; the row keeps the last line.
+            if payload.get("printed", "").strip():
+                print(payload["printed"].rstrip("\n"), flush=True)
+            failures = [failure(name, "pipeline", "UnexpectedError",
+                                short(payload["message"]))]
+        if status != "ok":
+            counts[status].append(name)
+
+        append_rows(files.changes, rows, CHANGE_COLS)
+        append_rows(files.releases, rels, RELEASE_COLS)
+        append_rows(files.failures, failures, FAILURE_COLS)
+        append_rows(files.packages, meta, PACKAGE_COLS)
+        mark_done(files.done, name)
+        counts["finished"] += 1
+        counts["rows"] += len(rows)
+
+        n = counts["finished"]
+        flag = "" if not failures else f"  ({len(failures)} failure(s))"
+        rate = n / max(time.time() - started, 1e-9)
+        eta = (total - n) / rate / 60 if rate else 0
+        print(f"[{n:>4}/{total}] {name:<26} "
+              f"{len(rows):>5} rows   eta {eta:>5.1f} min{flag}", flush=True)
+
+    def child(pkg: dict, tmp: pathlib.Path) -> tuple[str, dict]:
+        try:
+            return run_child(pkg, n_versions, timeout_s, files.sdists, tmp,
+                             worker or WORKER)
+        except Exception as e:      # the child could not be started or read
+            return "error", {"message": f"{type(e).__name__}: {e}"}
+
+    # STOPPING IS ASKED FOR, NOT FORCED. Ctrl-C, SIGTERM (a plain kill)
+    # and SIGHUP (the terminal is closed) only leave a note that the run
+    # is to stop. This thread looks for the note between packages, so
+    # none of the three interrupts the writing of a package's rows, and
+    # then it stops the children itself: they have sessions of their own
+    # and none of the three reaches them. A signal that was being
+    # ignored when the run began stays ignored; that is how nohup keeps
+    # a run alive after the terminal is closed. The note is a list
+    # because appending to one takes no lock, and a second signal can
+    # arrive while the first is being noted.
+    stop: list[int] = []
+
+    def note(signum, _frame) -> None:
+        stop.append(signum)
+
+    previous = {}
+    again: list[dict] = []
+    started_futures: list[cf.Future] = []
+    whole = False
+    with tempfile.TemporaryDirectory(prefix="breakrank-ingest-") as tmp_name:
+        tmp = pathlib.Path(tmp_name)
+        pool = cf.ThreadPoolExecutor(max_workers=max(1, workers))
+
+        def through(batch: list[dict], second: bool) -> None:
+            """Run `batch` and handle each result as it comes in."""
+            pending: dict[cf.Future, dict] = {}
+            for pkg in batch:
+                # Noted one by one. If the pool cannot take a package
+                # (no thread can be started, say), the children already
+                # running are known below and are stopped.
+                fut = pool.submit(child, pkg, tmp)
+                pending[fut] = pkg
+                started_futures.append(fut)
+            while pending and not stop:
+                finished, _ = cf.wait(pending, timeout=0.5,
+                                      return_when=cf.FIRST_COMPLETED)
+                for fut in finished:
+                    pkg = pending.pop(fut)
+                    status, payload = fut.result()
+                    if status == "killed" and not second:
+                        again.append(pkg)
+                        print(f"[ ...] {pkg['name']:<26} killed (signal "
+                              f"{payload['signal']}); it runs once more at "
+                              f"the end, alone", flush=True)
+                        continue
+                    if status == "ok" and second:
+                        counts["second_try"].append(pkg["name"])
+                    record(pkg, status, payload)
+
+        try:
+            # Taken over here, inside the try, so that they are put back
+            # whatever happens from this line on.
+            if threading.current_thread() is threading.main_thread():
+                for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                    if signal.getsignal(sig) != signal.SIG_IGN:
+                        previous[sig] = signal.signal(sig, note)
+            # Threads here, processes below them: a thread only starts a
+            # child and waits for it. Results are handled in this thread
+            # alone, so only one writer ever touches the CSVs.
+            through(packages, second=False)
+            for pkg in sorted(again, key=lambda p: p["rank"]):
+                if stop:        # told to stop: no second try is begun
+                    break
+                through([pkg], second=True)
+            whole = counts["finished"] == total
+        finally:
+            if not whole:
+                # THE CHILDREN FIRST, AND NOTHING BEFORE THEM THAT CAN
+                # FAIL OR WAIT. The run was stopped, or it failed itself
+                # (a full disk, say, while a package's rows were
+                # written). Either way no child may outlive it. What
+                # still waits is taken off the pool, and the children
+                # that run are killed, again and again until none is
+                # left. A thread whose child ended after the note was
+                # left may have taken the next waiting package and
+                # started a child for it: that child is killed with
+                # the others. The line that says the run was stopped
+                # comes after all this. The output may be gone (a
+                # terminal that was closed, a pipe whose reader has
+                # ended), and a line that cannot be printed must not
+                # keep a child alive (NOTES 42.4).
+                pool.shutdown(wait=False, cancel_futures=True)
+                while any(not fut.done() for fut in started_futures):
+                    kill_children()
+                    time.sleep(0.2)
+            pool.shutdown(wait=True)
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+
+    if stop and not whole:
+        counts["interrupted"] = True
+        try:
+            print("\n\nStopped: finished packages are saved. Rerun the same "
+                  "command to pick up where you left off.", flush=True)
+        except (OSError, ValueError):
+            pass        # the output is gone; what is returned still says it
+    counts["minutes"] = (time.time() - started) / 60
+    return counts
+
+
 # ------------------------------------------------------------------------ main
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Run the Track A ingest pipeline.")
     ap.add_argument("--packages", type=int, default=50,
-                    help="how many of the top PyPI packages to process")
+                    help="how many packages to process: the first N of "
+                         "ml/ingest/top_packages.txt")
     ap.add_argument("--versions", type=int, default=6,
                     help="how many recent releases per package")
     ap.add_argument("--restart", action="store_true",
                     help="wipe previous output and start from scratch")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 4) - 1),
-                    help="packages to process at once (default: CPU cores - 1)")
+                    help="packages to process at once, each in a process of "
+                         "its own (default: CPU cores - 1)")
     ap.add_argument("--timeout", type=int, default=1800,
                     help="seconds allowed per package before it is skipped "
                          "(default 1800)")
+    ap.add_argument("--out", type=pathlib.Path, default=DATA,
+                    help="the folder the run writes to (default: data)")
     args = ap.parse_args()
 
+    files = RunFiles(args.out)
+
+    # Before anything is written or deleted. See frozen_reasons.
+    reasons = frozen_reasons(files.out)
+    if reasons:
+        sys.exit(
+            "A run does not write into the frozen dataset:\n"
+            + "".join(f"  {r}\n" for r in reasons)
+            + "Give the run a folder of its own, for example "
+              "--out data/catchup"
+        )
+    if published_hashes() is None:
+        # Not a refusal, but not passed over either: half of the check
+        # above needs the data file.
+        print(f"Note: {BUNDLE} could not be read, so {files.out} was "
+              f"compared with no published file.\nOnly the holdout's two "
+              f"files were looked for.\n")
+
+    try:
+        packages = get_fixed_packages(args.packages)
+    except ValueError as e:
+        sys.exit(f"--packages: {e}")
+
     if args.restart:
-        for p in (CHANGES, RELEASES, FAILURES, PACKAGES, DONE):
+        for p in (files.changes, files.releases, files.failures,
+                  files.packages, files.done):
             p.unlink(missing_ok=True)
-        shutil.rmtree(SDISTS, ignore_errors=True)
+        shutil.rmtree(files.sdists, ignore_errors=True)
         print("cleared previous run\n")
 
     # Schema guard. The API contract added in_dunder_all (3 Sep 2026), so a
@@ -440,13 +1023,13 @@ def main() -> None:
     # 13-column rows to a 12-column file would not error — pandas would
     # write them and every later read would be quietly misaligned. Refuse
     # loudly instead. Mixed schemas in one CSV are worse than redoing a run.
-    if CHANGES.exists():
-        with CHANGES.open() as f:
+    if files.changes.exists():
+        with files.changes.open() as f:
             have = f.readline().strip().split(",")
         if have != CHANGE_COLS:
             missing = [c for c in CHANGE_COLS if c not in have]
             sys.exit(
-                f"{CHANGES} was written by an older version of this pipeline.\n"
+                f"{files.changes} was written by an older version of this pipeline.\n"
                 f"  on disk: {len(have)} columns\n"
                 f"  now:     {len(CHANGE_COLS)} columns"
                 + (f" (new: {', '.join(missing)})" if missing else "") + "\n"
@@ -454,25 +1037,23 @@ def main() -> None:
                 "raising an error. Rerun with --restart for one uniform dataset."
             )
 
-    packages = get_top_packages(args.packages)
-    done = load_done()
+    done = load_done(files.done)
 
-    # Exclude the XProtect-blocked packages up front, unless told not to.
-    # Recorded as skipped failures (below) and marked done, so a resume
-    # does not keep re-hitting them and the CSVs show the omission plainly.
-    skip = set() if os.environ.get("BREAKRANK_NO_SKIP") else XPROTECT_BLOCKED
+    # Exclude the XProtect-blocked packages up front, on a Mac. Recorded as
+    # skipped failures (below) and marked done, so a resume does not keep
+    # re-hitting them and the CSVs show the omission plainly.
+    skip = xprotect_skip()
     blocked = [p for p in packages
                if p["name"] in skip and p["name"] not in done]
     if blocked:
-        append_rows(FAILURES, [
-            {"package": p["name"], "stage": "skipped", "detail": "",
-             "error_type": "XProtectBlocked",
-             "message": "excluded on macOS: sdist trips XProtect; "
-                        "backfilled from the Linux ingest"}
+        append_rows(files.failures, [
+            failure(p["name"], "skipped", "XProtectBlocked",
+                    "excluded on macOS: sdist trips XProtect; "
+                    "backfilled from the Linux ingest")
             for p in blocked], FAILURE_COLS)
         for p in blocked:
-            mark_done(p["name"])
-        done = load_done()
+            mark_done(files.done, p["name"])
+        done = load_done(files.done)
         print(f"skipping {len(blocked)} XProtect-blocked package(s): "
               f"{', '.join(p['name'] for p in blocked)}")
 
@@ -482,84 +1063,37 @@ def main() -> None:
     workers = max(1, min(args.workers, len(todo) or 1))
     print(f"{len(packages)} packages requested, {len(done)} already done, "
           f"{len(todo)} to go")
-    print(f"{args.versions} versions each, {workers} in parallel, "
-          f"{args.timeout}s timeout each. Output -> {CHANGES}\n")
+    print(f"{args.versions} versions each, {workers} at once, each in a "
+          f"process of its own, {args.timeout}s timeout each. "
+          f"Output -> {files.changes}\n")
 
-    started = time.time()
-    total_rows = 0
-    all_failures: list[dict] = []
-
-    # Packages are independent of each other, and each one is a mix of
-    # waiting on PyPI and burning CPU in griffe. Separate processes give
-    # real parallelism for both halves — threads would only help the
-    # downloads, because griffe parsing holds the GIL.
-    #
-    # Workers return their rows; only this parent process writes files.
-    # Two processes appending to one CSV would interleave and corrupt it.
-    done_count = 0
-    with cf.ProcessPoolExecutor(max_workers=workers) as pool:
-        futures = {
-            pool.submit(process_package, p["name"], p["rank"], args.versions,
-                        args.timeout): p
-            for p in todo
-        }
-        try:
-            for fut in cf.as_completed(futures):
-                pkg = futures[fut]
-                name = pkg["name"]
-                try:
-                    rows, failures, meta, rels = fut.result()
-                except PackageTimeout:
-                    # Expected for a handful of giants. Data, not a crash.
-                    rows, meta, rels = [], [], []
-                    failures = [{"package": name, "stage": "timeout", "detail": "",
-                                 "error_type": "Timeout",
-                                 "message": f"exceeded {args.timeout}s"}]
-                except Exception:
-                    # A bug in our own code, not in the package. Show it.
-                    traceback.print_exc()
-                    rows, meta, rels = [], [], []
-                    failures = [{"package": name, "stage": "pipeline", "detail": "",
-                                 "error_type": "UnexpectedError",
-                                 "message": "see traceback above"}]
-
-                append_rows(CHANGES, rows, CHANGE_COLS)
-                append_rows(RELEASES, rels, RELEASE_COLS)
-                append_rows(FAILURES, failures, FAILURE_COLS)
-                append_rows(PACKAGES, meta, PACKAGE_COLS)
-                all_failures.extend(failures)
-                total_rows += len(rows)
-                mark_done(name)
-
-                done_count += 1
-                flag = "" if not failures else f"  ({len(failures)} failure(s))"
-                rate = done_count / max(time.time() - started, 1e-9)
-                eta = (len(todo) - done_count) / rate / 60 if rate else 0
-                print(f"[{done_count:>4}/{len(todo)}] {name:<26} "
-                      f"{len(rows):>5} rows   eta {eta:>5.1f} min{flag}",
-                      flush=True)
-        except KeyboardInterrupt:
-            print("\n\nStopping — finished packages are saved. "
-                  "Rerun the same command to pick up where you left off.")
-            pool.shutdown(wait=False, cancel_futures=True)
+    counts = run(todo, files, args.versions, workers, args.timeout)
 
     # ------------------------------------------------------------- summary
-    elapsed = time.time() - started
     print(f"\n{'=' * 62}")
-    print(f"  {total_rows:,} new rows in {elapsed / 60:.1f} minutes")
+    print(f"  {counts['rows']:,} new rows in {counts['minutes']:.1f} minutes")
     print(f"{'=' * 62}")
+    if counts["interrupted"]:
+        print(f"\nThe run was stopped: {counts['finished']} of {len(todo)} "
+              f"packages were finished in it.")
+    if counts["second_try"]:
+        print(f"\nKilled once and fine when run alone: "
+              f"{', '.join(counts['second_try'])}")
+    if counts["killed"]:
+        print(f"\nKilled twice, recorded as failures: "
+              f"{', '.join(counts['killed'])}")
 
-    if CHANGES.exists():
-        df = pd.read_csv(CHANGES)
-        print(f"\n{CHANGES}: {len(df):,} rows total, "
+    if files.changes.exists():
+        df = pd.read_csv(files.changes)
+        print(f"\n{files.changes}: {len(df):,} rows total, "
               f"{df['package'].nunique()} packages")
         print("\nTop kinds:")
         for kind, n in df["kind"].value_counts().head(6).items():
             print(f"  {n:>6}  ({n / len(df):>4.0%})  {kind}")
 
-    if FAILURES.exists():
-        f = pd.read_csv(FAILURES)
-        print(f"\n{FAILURES}: {len(f)} failures across "
+    if files.failures.exists():
+        f = pd.read_csv(files.failures)
+        print(f"\n{files.failures}: {len(f)} failures across "
               f"{f['package'].nunique()} packages")
         print("\nFailures by stage and error type — THIS is the table to read:")
         grouped = (f.groupby(["stage", "error_type"])
@@ -569,7 +1103,18 @@ def main() -> None:
         print(grouped.to_string())
         print("\nThe row costing you the most PACKAGES is the one worth fixing first.")
 
-    print(f"\nDisk now: {sum(p.stat().st_size for p in DATA.rglob('*') if p.is_file()) / 1e6:,.0f} MB")
+    size = sum(p.stat().st_size for p in files.out.rglob('*') if p.is_file())
+    print(f"\nDisk now, in {files.out}: {size / 1e6:,.0f} MB")
+
+    # A run that was stopped is not a run that finished. Whatever comes
+    # after it in a script or a workflow must not go on as if it had, so
+    # the exit code is not 0. 130 is what a shell reports after Ctrl-C.
+    # A stopped run whose output is gone does not end with 130. Python
+    # ends with 120 when text it could not write is left in its buffer,
+    # and with 1, at the first of the lines above, when it runs
+    # unbuffered (NOTES 42.6). Neither is 0.
+    if counts["interrupted"]:
+        sys.exit(130)
 
 
 if __name__ == "__main__":
