@@ -39,6 +39,24 @@ Nine cases (NOTES §33.5, §33.6, §33.7):
      transaction, and names a release left with no row instead of
      relabelling it (NOTES §33.7); its classification reads rows that
      carry the release_id as an eighth field.
+
+Three more from 26 Dec (NOTES §43), on the parameter lists of migration
+008. What the statements do to a table is tried on a real Postgres and
+written down in §43; this file checks which statements are sent, in
+which order, with which releases and rows, and when none is.
+
+ 11. db_drop_versions.py removes, after the rows and before the recount,
+     the lists of the releases that lost rows whose function has no
+     PARAMETER_* row left: one statement, written out here in full. Its
+     dry run counts them with the rows about to go taken as gone. On a
+     database without the table neither statement is sent, and the dry
+     run says so.
+ 12. db_prune.py does the same in its transaction, for the releases it
+     deletes rows from and no others, and its dry run prints the count.
+     No release, no statement.
+ 13. db_extras.py (read only) counts the lists that have no PARAMETER_*
+     row of their function in their release, prints the statement that
+     would remove them only when there is one, and sends SELECTs only.
 """
 
 import contextlib
@@ -183,12 +201,19 @@ class Conn:
     """Records every statement and its parameters; answers the reads the
     script makes with the fixture table."""
 
-    def __init__(self, rows: pd.DataFrame, has_status=True):
+    def __init__(self, rows: pd.DataFrame, has_status=True, has_lists=False):
         self.rows, self.has_status, self.sql = rows, has_status, []
+        # Whether the database has the table of parameter lists
+        # (migration 008), and how many the dry run's count finds.
+        self.has_lists, self.lists_found = has_lists, 2
 
     def execute(self, stmt, params=None):
         sql = " ".join(str(stmt).split())
         self.sql.append((sql, params))
+        if "information_schema.tables" in sql:
+            return _Result([(1,)] if self.has_lists else [])
+        if sql.startswith("SELECT count(*) FROM signature_change"):
+            return _Result([(self.lists_found,)])
         if "information_schema.columns" in sql:
             return _Result([(1,)] if self.has_status else [])
         if sql.startswith("SELECT b.id, p.name"):
@@ -212,6 +237,9 @@ class _Result:
     def fetchall(self):
         return self.rows
 
+    def scalar(self):
+        return self.rows[0][0] if self.rows else None
+
 
 def case_transaction(p: dict) -> None:
     print("\n4. THE ONE TRANSACTION, IN ORDER")
@@ -234,8 +262,8 @@ def case_transaction(p: dict) -> None:
           (conn.sql[2][1]["rids"], "n_changes = 0 AND analysis_status = "
            "'analysed'" in conn.sql[3][0]), (p["releases"], True))
     check("and reports what each step did",
-          done, {"prediction": 6, "breakage": 6, "recounted": 4, "clean": 4,
-                 "left_marked": None})
+          done, {"prediction": 6, "breakage": 6, "lists": None,
+                 "recounted": 4, "clean": 4, "left_marked": None})
     conn = Conn(table(), has_status=False)
     drop.delete(conn, p, has_status=False)
     check("without migration 005 no release is touched",
@@ -243,8 +271,8 @@ def case_transaction(p: dict) -> None:
 
 
 class Engine:
-    def __init__(self, rows, has_status=True):
-        self.conn = Conn(rows, has_status)
+    def __init__(self, rows, has_status=True, has_lists=False):
+        self.conn = Conn(rows, has_status, has_lists)
         self.began = 0
 
     @contextlib.contextmanager
@@ -257,8 +285,8 @@ class Engine:
         yield self.conn
 
 
-def _main(argv: list, rows: pd.DataFrame):
-    engine = Engine(rows)
+def _main(argv: list, rows: pd.DataFrame, has_lists=False):
+    engine = Engine(rows, has_lists=has_lists)
     original_connect, original_argv = drop.connect, sys.argv
     drop.connect, sys.argv = (lambda: engine), ["db_drop_versions.py"] + argv
     out, code = io.StringIO(), None
@@ -715,12 +743,262 @@ def case_live() -> None:
           "transaction",
           (bool(re.search(r"superseded\s+2\s+delete", out)),
            bool(re.search(r"aged out of window\s+4\s+KEEP", out)),
-           engine.began, engine.conn.sql), (True, True, 0, []))
+           engine.began, [q for q, _ in engine.conn.sql]),
+          (True, True, 0,
+           # one more read since 26 Dec: is the table of parameter lists
+           # there (migration 008)? Here it is not.
+           ["SELECT 1 FROM information_schema.tables WHERE table_name = "
+            "'signature_change'"]))
     out, _engine = dry(None)
     check("and 1 without it",
           (bool(re.search(r"superseded\s+1\s+delete", out)),
            bool(re.search(r"aged out of window\s+5\s+KEEP", out))),
           (True, True))
+
+
+# The two statements about parameter lists, as the database gets them
+# (whitespace folded). Written out here, not read from the scripts: a
+# change to either has to be made in both places.
+NO_ROW_LEFT = ("NOT EXISTS (SELECT 1 FROM breakage b WHERE b.release_id = "
+               "s.release_id AND b.symbol_path = s.symbol_path AND "
+               "starts_with(b.kind, 'PARAMETER_')")
+DROP_LISTS = ("DELETE FROM signature_change s WHERE s.release_id = "
+              "ANY(:rids) AND " + NO_ROW_LEFT + ")")
+COUNT_LISTS = ("SELECT count(*) FROM signature_change s WHERE s.release_id "
+               "= ANY(:rids) AND " + NO_ROW_LEFT
+               + " AND NOT (b.id = ANY(:ids)))")
+
+
+def case_lists_drop(p: dict) -> None:
+    print("\n11. THE PARAMETER LISTS GO WITH THEIR ROWS (db_drop_versions)")
+    conn = Conn(table(), has_lists=True)
+    done = drop.delete(conn, p, has_status=True, with_lists=True)
+    check("the order: predictions, the rows, the lists, the recount, the "
+          "clean status",
+          [q.split(" ")[0] + " " + q.split(" ")[1 if q.startswith("UPDATE")
+                                                else 2] for q, _ in conn.sql],
+          ["DELETE prediction", "DELETE breakage", "DELETE signature_change",
+           "UPDATE release", "UPDATE release"])
+    check("the statement, in full, for the releases that lost rows",
+          conn.sql[2], (DROP_LISTS, {"rids": p["releases"]}))
+    check("and what it removed is reported", done["lists"],
+          len(p["releases"]))
+    conn = Conn(table(), has_lists=True)
+    done = drop.delete(conn, p, has_status=True)
+    check("delete() without being told the table is there sends no such "
+          "statement and reports None",
+          ([q for q, _ in conn.sql if "signature_change" in q],
+           done["lists"]), ([], None))
+
+    out, code, began, writes = _main([], table(), has_lists=True)
+    check("the dry run counts the lists that would go, and writes nothing",
+          ("parameter lists that go with them, their function having no "
+           "PARAMETER_* row left: 2" in out, code, began, writes),
+          (True, None, 0, []))
+    engine = Engine(table(), has_lists=True)
+    saved = (drop.connect, sys.argv)
+    drop.connect, sys.argv = (lambda: engine), ["db_drop_versions.py"]
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            drop.main()
+    finally:
+        drop.connect, sys.argv = saved
+    counted = [(q, params) for q, params in engine.conn.sql
+               if q.startswith("SELECT count(*) FROM signature_change")]
+    check("the count is the same condition with the rows about to go taken "
+          "as gone, over the same releases",
+          counted, [(COUNT_LISTS, {"rids": p["releases"],
+                                   "ids": p["doomed"]})])
+    out, code, began, writes = _main(["--expect", "6"], table(),
+                                     has_lists=True)
+    check("with --expect: five writes in the one transaction, and the "
+          "number of lists removed is printed",
+          (code, began, [w.split(" WHERE")[0] for w in writes][2],
+           len(writes), "removed 4 parameter list(s)" in out),
+          (None, 1, "DELETE FROM signature_change s", 5, True))
+    out, code, began, writes = _main(["--expect", "6"], table())
+    check("a database without the table: four writes as before, no list "
+          "statement, and the dry run's text says why",
+          (len(writes), any("signature_change" in w for w in writes),
+           "no signature_change table: migration 008 is not applied" in out,
+           "parameter lists that go with them" in out),
+          (4, False, True, False))
+
+
+def case_lists_prune() -> None:
+    print("\n12. db_prune REMOVES THE LISTS ITS ROWS LEAVE BEHIND")
+    # Three rows: two under an un-importable root in release 11 (they go),
+    # one of today's in release 12 (it stays).
+    table_rows = [
+        (1, "pkg", "1.1", "python.pkg.x", REMOVED, "", "x: removed", 11),
+        (2, "pkg", "1.1", "python.pkg.y", REMOVED, "", "y: removed", 11),
+        (3, "pkg", "1.2", "pkg.core.run", REMOVED, "",
+         "run: Public object was removed", 12),
+    ]
+    changes = pd.DataFrame([{
+        "package": "pkg", "package_rank": 1, "version_from": "1.1",
+        "version_to": "1.2", "symbol": "pkg.core.run", "kind": REMOVED,
+        "sub_target": "", "is_private": False, "in_dunder_all": False,
+        "module_depth": 2, "is_top_level": False, "released_at": "2026-01-01",
+        "inherited_by": 0, "was_deprecated_before": False,
+        "explanation": "x.py:3: run: Public object was removed"}])
+
+    class ListConn(PruneConn):
+        def __init__(self, has_lists):
+            super().__init__([])
+            self.has_lists = has_lists
+
+        def execute(self, stmt, params=None):
+            sql = " ".join(str(stmt).split())
+            self.sql.append((sql, params))
+            if "information_schema.tables" in sql:
+                return _Result([(1,)] if self.has_lists else [])
+            if "information_schema.columns" in sql:
+                return _Result([(1,)])
+            if sql.startswith("SELECT b.id, p.name, r.version"):
+                return _Result(table_rows)
+            if sql.startswith("SELECT count(*) FROM signature_change"):
+                return _Result([(3,)])
+            if sql.startswith("DELETE FROM signature_change"):
+                return _Result([], rowcount=3)
+            if sql.startswith("DELETE"):
+                return _Result([], rowcount=len(params["ids"]))
+            if sql.startswith("UPDATE"):
+                return _Result([], rowcount=len(params["rids"]))
+            return _Result([])
+
+    class ListEngine:
+        def __init__(self, has_lists):
+            self.conn, self.began = ListConn(has_lists), 0
+
+        @contextlib.contextmanager
+        def connect(self):
+            yield self.conn
+
+        @contextlib.contextmanager
+        def begin(self):
+            self.began += 1
+            yield self.conn
+
+    def run(has_lists, *flags):
+        engine = ListEngine(has_lists)
+        saved = (prune.connect, prune.load_frames, prune.load_releases,
+                 sys.argv)
+        prune.connect = lambda: engine
+        prune.load_frames = lambda: (changes, None, None)
+        prune.load_releases = lambda: None
+        sys.argv = ["db_prune.py", "--max-share", "1.0", *flags]
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                prune.main()
+        finally:
+            (prune.connect, prune.load_frames, prune.load_releases,
+             sys.argv) = saved
+        return out.getvalue(), engine
+
+    out, engine = run(True)
+    counted = [(q, params) for q, params in engine.conn.sql
+               if q.startswith("SELECT count(*) FROM signature_change")]
+    check("the dry run counts the lists that would go: for release 11 "
+          "only, with rows 1 and 2 taken as gone; it opens no transaction "
+          "and deletes nothing",
+          (counted, engine.began,
+           [q for q, _ in engine.conn.sql if q.startswith("DELETE")]),
+          ([(COUNT_LISTS, {"rids": [11], "ids": [1, 2]})], 0, []))
+    check("and prints the count",
+          "and with them 3 parameter list(s) whose function would have no "
+          "PARAMETER_* row left" in out, True)
+
+    out, engine = run(True, "--yes")
+    writes = [(q, params) for q, params in engine.conn.sql
+              if q.startswith(("DELETE", "UPDATE"))]
+    check("with --yes: predictions, the rows, the lists, the recount, in "
+          "one transaction",
+          ([q.split(" WHERE")[0].split(" = (")[0] for q, _ in writes],
+           engine.began),
+          (["DELETE FROM prediction", "DELETE FROM breakage",
+            "DELETE FROM signature_change s", "UPDATE release SET n_changes"],
+           1))
+    check("the statement, in full, for the one release that lost rows",
+          writes[2], (DROP_LISTS, {"rids": [11]}))
+    check("and the number removed is printed",
+          "removed 3 parameter list(s) whose function has no PARAMETER_* "
+          "row left." in out, True)
+
+    out, engine = run(False, "--yes")
+    check("a database without the table: the rows go as before, no list "
+          "is counted or removed, and the dry run's text says why",
+          ([q.split(" WHERE")[0].split(" = (")[0] for q, _ in engine.conn.sql
+            if q.startswith(("DELETE", "UPDATE"))],
+           any("FROM signature_change" in q for q, _ in engine.conn.sql),
+           "no signature_change table (migration 008 is not applied)" in out,
+           "parameter list(s) whose function has" in out),
+          (["DELETE FROM prediction", "DELETE FROM breakage",
+            "UPDATE release SET n_changes"], False, True, False))
+
+    conn = ListConn(True)
+    check("no release that lost rows: nothing is counted, nothing removed, "
+          "nothing sent",
+          (prune.count_lists(conn, [], []), prune.drop_lists(conn, []),
+           conn.sql), (0, 0, []))
+    conn = ListConn(True)
+    check("has_lists() reads the catalogue for the table, and nothing else",
+          (prune.has_lists(conn), prune.has_lists(ListConn(False)),
+           [q for q, _ in conn.sql]),
+          (True, False,
+           ["SELECT 1 FROM information_schema.tables WHERE table_name = "
+            "'signature_change'"]))
+
+
+def case_lists_extras() -> None:
+    print("\n13. db_extras COUNTS THE LISTS LEFT ALONE, AND DELETES NONE")
+
+    class CountConn:
+        def __init__(self, has_lists, total=0, alone=0):
+            self.has_lists, self.total, self.alone = has_lists, total, alone
+            self.sql = []
+
+        def execute(self, stmt, params=None):
+            sql = " ".join(str(stmt).split())
+            self.sql.append(sql)
+            if "information_schema.tables" in sql:
+                return _Result([(1,)] if self.has_lists else [])
+            if "NOT EXISTS" in sql:
+                return _Result([(self.alone,)])
+            return _Result([(self.total,)])
+
+    conn = CountConn(True, total=5, alone=2)
+    check("the lists in the table and, of them, those with no PARAMETER_* "
+          "row of their function in their release",
+          extras.lists_alone(conn), (5, 2))
+    check("three statements, each a SELECT, the last with the condition "
+          "over the whole table",
+          conn.sql,
+          ["SELECT 1 FROM information_schema.tables WHERE table_name = "
+           "'signature_change'",
+           "SELECT count(*) FROM signature_change",
+           "SELECT count(*) FROM signature_change s WHERE " + NO_ROW_LEFT
+           + ")"])
+    conn = CountConn(False)
+    check("a database without the table: None, after the one look at the "
+          "catalogue",
+          (extras.lists_alone(conn), len(conn.sql)), (None, 1))
+    text = extras.describe_lists((5, 2))
+    check("two lists left alone: the statement that would remove them is "
+          "printed in full, marked as not run",
+          ("NOT RUN" in text,
+           "DELETE FROM signature_change s WHERE " + NO_ROW_LEFT + ");"
+           in " ".join(text.split())),
+          (True, True))
+    check("none left alone: the counts, and no statement",
+          ("signature_change): 5" in extras.describe_lists((5, 0)),
+           "their release: 0" in extras.describe_lists((5, 0)),
+           "DELETE" in extras.describe_lists((5, 0))),
+          (True, True, False))
+    check("no table: said so, and no statement",
+          ("migration 008 is not applied" in extras.describe_lists(None),
+           "DELETE" in extras.describe_lists(None)), (True, False))
 
 
 def main() -> None:
@@ -737,6 +1015,9 @@ def main() -> None:
     case_split()
     case_prune_recount()
     case_live()
+    case_lists_drop(p)
+    case_lists_prune()
+    case_lists_extras()
 
     print("\n" + "=" * 60)
     if failures:
