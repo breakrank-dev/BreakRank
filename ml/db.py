@@ -5,6 +5,8 @@ Load the pipeline's CSVs into Postgres. The last piece before the site works.
     python ml/db.py                    # package, release, breakage, usage_index
     python ml/db.py --scores           # also model_run + prediction
     python ml/db.py --scores --ranker model   # the model's, the fallback
+    python ml/db.py --no-usage --path-scores  # a run that started from the
+                                              # published data (the workflow)
 
 Reads  data/packages.csv        -> package
        data/changes.csv         -> release, breakage (minus the rows that
@@ -50,6 +52,29 @@ of the release a package's window had rolled its start onto. The same
 section gives db_prune the loader's reading of which releases today
 re-analysed (live_releases): changes.csv's version_to releases and the
 analysed_clean ones of a releases.csv that agrees.
+
+A RUN THAT STARTED FROM THE PUBLISHED DATA (NOTES §44, from 26 Dec) is
+loaded with --no-usage --path-scores, and that load only adds and
+updates: nothing is deleted, by any statement, so the role it runs
+under needs no right to delete. --no-usage leaves usage_index alone (a
+run makes no usage counts, and data/usage.csv need not be there).
+--path-scores writes path length's score for the rows of this load,
+computed from the rows themselves (path_score_map), under the model_run
+row that is already there; a score that is there and the same is left as
+it is. Two more rules guard what the table holds, in every load:
+
+  RULE C. A release the table holds as analysis_failed is not made
+  clean, or no_baseline, on a run's word: it stays analysis_failed
+  until it has been looked at and named in
+  ml/ingest/accepted_releases.txt (keep_failed). sniffio 1.0.0 once
+  came out clean where it had to fail (NOTES 42.2), and a wrong
+  "nothing broke" is the worst thing the site can show.
+
+  RULE D. Files written before 26 Dec 2026 lack the columns of NOTES
+  §43, and a load of them would empty what a newer run gave: a moved
+  parameter's two positions, and the version each clean release was
+  compared with. A table that holds such values refuses them (lacking,
+  given_by_newer), so nobody has to remember which files are older.
 
 The database is the boundary between the two halves of this project. The
 pipeline writes, the API reads, neither calls the other's code — which
@@ -98,8 +123,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from ml.contract import bump_type  # noqa: E402
 from ml.features.build import metadata_strings, version_strings  # noqa: E402
 from ml.holdout import HOLDOUT_FILE, HOLDOUT_START  # noqa: E402
+from ml.ingest.packages import get_accepted_releases  # noqa: E402
 from ml.model.ship import (PATH_METRICS, RANKERS,  # noqa: E402
-                           SHIPPED_RANKER, path_scores)
+                           SHIPPED_LABEL, SHIPPED_RANKER, path_scores,
+                           path_version)
 
 DATA = pathlib.Path("data")
 ART = pathlib.Path("artifacts")
@@ -157,21 +184,40 @@ OPTIONAL_COLS = ("sub_target", "inherited_by")
 
 # ------------------------------------------------------------ shaping rows
 
-def load_frames():
+def load_frames(no_usage: bool = False):
+    """data/changes.csv, data/usage.csv and data/packages.csv.
+
+    With `no_usage` the usage file is not asked for and an empty one is
+    returned. And a run in which nothing broke is still a run: it wrote
+    releases.csv and no changes.csv, since a file is written with its
+    first row, and its releases are loaded with no change among them."""
+    quiet = not CHANGES.exists() and RELEASES.exists()
     for p in (CHANGES, USAGE):
-        if not p.exists():
-            sys.exit(f"{p} not found — run the pipeline first.")
+        if p.exists() or (p == USAGE and no_usage) or (p == CHANGES
+                                                       and quiet):
+            continue
+        sys.exit(f"{p} not found — run the pipeline first.")
     packages = pd.read_csv(PACKAGES) if PACKAGES.exists() else None
     if packages is None:
         print(f"note: {PACKAGES} missing, so github_repo will be null. "
               "Rerun ml/ingest/run_ingest.py to produce it.\n")
-    # Version columns read as text: a file whose versions all look like
-    # numbers ("2.10") would otherwise come back as floats, "2.1", and
-    # match nothing in the table (score_everything reads features.csv the
-    # same way; load_releases too).
-    return (pd.read_csv(CHANGES, dtype={"version_from": str,
-                                        "version_to": str}),
-            pd.read_csv(USAGE), packages)
+    if quiet:
+        from ml.ingest.run_ingest import CHANGE_COLS
+
+        print(f"note: no {CHANGES}, and {RELEASES} is there: a run in "
+              "which nothing broke. Its releases are loaded.\n")
+        changes = pd.DataFrame(columns=CHANGE_COLS)
+    else:
+        # Version columns read as text: a file whose versions all look
+        # like numbers ("2.10") would otherwise come back as floats,
+        # "2.1", and match nothing in the table (score_everything reads
+        # features.csv the same way; load_releases too).
+        changes = pd.read_csv(CHANGES, dtype={"version_from": str,
+                                              "version_to": str})
+    usage = (pd.DataFrame({"symbol": pd.Series(dtype=str),
+                           "user_count": pd.Series(dtype=int)})
+             if no_usage else pd.read_csv(USAGE))
+    return changes, usage, packages
 
 
 def package_rows(changes: pd.DataFrame, packages) -> list[dict]:
@@ -522,6 +568,142 @@ def shield_verdicts(known: list, state: dict) -> tuple[list, list, list]:
                              rows))
         out.append(r)
     return out, shielded, clean_with_rows
+
+
+def keep_failed(known: list, state: dict, accepted) -> tuple[list, list]:
+    """RULE C (NOTES §44): a release the table holds as analysis_failed,
+    with no rows, is not made analysed_clean or no_baseline by today's
+    files unless it is on the reviewed list (`accepted`, pairs of package
+    and version). Returns the release rows to write and the ones kept
+    here, as (package, version, status in the file).
+
+    Nothing of the file's finding is written for a release that is kept:
+    not the status, not the count, not the version it was compared with,
+    not the bump type. The date still is: it is PyPI's, not the run's.
+    A release that comes with rows is not this rule's: the rows are
+    there to be read, and the checks before a load stop on them
+    (scripts/check_run.py, scripts/check_table.py)."""
+    out, kept = [], []
+    for r in known:
+        key = (str(r["package"]), str(r["version"]))
+        status, _count, rows = state.get(key, (None, 0, 0))
+        incoming = r["analysis_status"]
+        if (status == "analysis_failed" and rows == 0
+                and incoming in ("analysed_clean", "no_baseline")
+                and key not in accepted):
+            r = {**r, "analysis_status": "analysis_failed", "n_changes": 0,
+                 "version_from": None, "bump_type": None, "kept": True}
+            kept.append((key[0], key[1], incoming))
+        out.append(r)
+    return out, kept
+
+
+def describe_kept_failed(kept: list) -> str:
+    """Rule C's line of the load, in words."""
+    lines = [f"  rule C (NOTES §44): releases the table holds as "
+             f"analysis_failed that today's files give\n  no changes "
+             f"for, kept as analysis_failed until they are reviewed: "
+             f"{len(kept):,}"]
+    for name, ver, incoming in kept[:12]:
+        lines.append(f"    {name} {ver}: {incoming} in the file")
+    if len(kept) > 12:
+        lines.append(f"    ... and {len(kept) - 12:,} more")
+    return "\n".join(lines)
+
+
+def lacking(changes: pd.DataFrame, releases) -> list[str]:
+    """Which of the columns that came on 26 Dec 2026 (NOTES §43) today's
+    files do not have, in words; [] for the files of a run made since.
+
+    A file is written with its whole header, so a column that is not
+    there was never written. A column with nothing in its cells is there:
+    the run looked and had nothing to say."""
+    out = []
+    if releases is not None and "version_from" not in releases.columns:
+        out.append("releases.csv has no column version_from")
+    if not {"old_position", "new_position"} <= set(changes.columns):
+        out.append("changes.csv has no columns old_position and "
+                   "new_position")
+    return out
+
+
+def given_by_newer(conn, known: list, caps: dict) -> list[str]:
+    """RULE D (NOTES §44.5): what the table holds that only files with
+    those columns can have given it, in words; [] for a table that has
+    only ever been loaded from older files. `known` is the releases
+    today's files have a status for, as they would be written.
+
+    Three things, and each is enough: the older version of a release
+    today's files call clean without saying what it was compared with
+    (the load would empty it); a row with a moved parameter's positions;
+    a parameter list. That a release names its older version is no sign
+    by itself: changes.csv has always had it, so a load of older files
+    fills it for every release with changes, and their second load would
+    be refused."""
+    from sqlalchemy import text
+
+    def count(sql: str) -> int:
+        return int(conn.execute(text(sql)).scalar() or 0)
+
+    holds = []
+    if caps.get("version_from"):
+        named = {(str(n), str(v)) for n, v in conn.execute(text("""
+            SELECT p.name, r.version FROM release r
+            JOIN package p ON p.id = r.package_id
+            WHERE r.analysis_status = 'analysed_clean'
+              AND r.version_from IS NOT NULL""")).fetchall()}
+        emptied = sum(1 for r in known
+                      if r["analysis_status"] == "analysed_clean"
+                      and not r.get("version_from")
+                      and (str(r["package"]), str(r["version"])) in named)
+        if emptied:
+            holds.append(f"the version that {emptied:,} clean release(s) of "
+                         "these files were compared with")
+    moved = count("SELECT count(*) FROM breakage "
+                  "WHERE (detail -> 'old_position') IS NOT NULL")
+    if moved:
+        holds.append(f"the two positions of {moved:,} moved parameter(s)")
+    if caps.get("signatures"):
+        lists = count("SELECT count(*) FROM signature_change")
+        if lists:
+            holds.append(f"{lists:,} parameter list(s)")
+    return holds
+
+
+def path_score_map(changes: pd.DataFrame) -> dict:
+    """Path length's score (ml/model/ship.py) for every row of `changes`
+    that is sent to the table, from the rows themselves:
+    (package, version_to, symbol, kind, sub_target) -> score.
+
+    --scores reads data/features.csv, which the model's training builds
+    and a run that only adds releases does not have. The score needs
+    none of it: it is minus the public depth, the fewer of the symbol's
+    module depth and the depth of its shortest export path (labels.py),
+    and a row with no depth scores as the deepest of its own release.
+    Both are in changes.csv. The rows are the ones breakage_rows sends:
+    not the rows that are not changes, and the first of each key. This
+    is how scripts/build_bundle.py scores the data file's rows, and
+    scripts/test_db_loader.py holds the two against each other."""
+    kept = changes[~not_a_change(changes)]
+    seen, records = set(), []
+    for r in kept.itertuples(index=False):
+        key = (r.package, str(r.version_to), r.symbol, r.kind,
+               _text(r, "sub_target"))
+        if key in seen:
+            continue
+        seen.add(key)
+        paths = [p for p in _text(r, "export_paths").split(";") if p]
+        records.append({"key": key, "package": r.package,
+                        "version_from": str(r.version_from),
+                        "version_to": str(r.version_to),
+                        "public_depth": min([r.module_depth]
+                                            + [p.count(".") for p in paths])})
+    if not records:
+        return {}
+    frame = pd.DataFrame(records)
+    frame["score"] = path_scores(frame, within=["package", "version_from",
+                                                "version_to"])
+    return dict(zip(frame["key"], frame["score"]))
 
 
 def describe_shield(shielded: list, clean_with_rows: list) -> str:
@@ -1015,14 +1197,42 @@ def executemany(conn, sql: str, rows: list[dict]) -> None:
 
 
 def write_all(conn, changes, usage, packages, caps, score_map,
-              releases=None, metrics=None, signatures=None) -> None:
+              releases=None, metrics=None, signatures=None,
+              accepted=frozenset(), write_usage=True,
+              add_scores=False) -> None:
     """Every write, in one transaction. `metrics` is the model_run row the
     scores go under: artifacts/metrics.json (METRICS) unless given, or
     path length's, PATH_METRICS (NOTES §36.2). `signatures` is
-    data/signatures.csv as load_signatures reads it, or None."""
+    data/signatures.csv as load_signatures reads it, or None.
+
+    `accepted` is the reviewed list, for rule C. `write_usage` False
+    leaves usage_index alone (--no-usage). `add_scores` True makes
+    `score_map` path length's scores for this load's rows, added and
+    updated under the model_run row that is there, with nothing deleted
+    and no model_run row written (--path-scores)."""
     from sqlalchemy import text
 
     pkgs = package_rows(changes, packages)
+    known, unknown, plan = release_plan(changes, releases, caps["statuses"])
+    gaps = lacking(changes, releases)
+    if gaps:
+        # RULE D (NOTES §44.5), before anything is written.
+        names = {p["name"] for p in pkgs}
+        newer = given_by_newer(
+            conn, [r for r in known if r["package"] in names], caps)
+        if newer:
+            sys.exit("\n".join(
+                ["These files are older than what the table holds (rule D, "
+                 "NOTES §44.5):"] + [f"  {g}" for g in gaps]
+                + ["The table has been loaded from newer files. It holds"]
+                + [f"  {h}" for h in newer]
+                + ["and this load would empty what these files do not have. "
+                   "Nothing was written.",
+                   "Load the files of a run made since 26 Dec 2026, when "
+                   "those columns came."]))
+        print("  rule D (NOTES §44.5): these files are from before 26 Dec "
+              "2026, and the table\n  holds nothing that only newer files "
+              "give, so they are loaded")
     ids = upsert_ids(conn, """
         INSERT INTO package (name, download_rank, github_repo)
         VALUES (:name, :download_rank, :github_repo)
@@ -1034,7 +1244,6 @@ def write_all(conn, changes, usage, packages, caps, score_map,
     pkg_id = {r["name"]: i for r, i in zip(pkgs, ids) if i}
     print(f"  package       {len(pkg_id):>7,}")
 
-    known, unknown, plan = release_plan(changes, releases, caps["statuses"])
     known = [r for r in known if r["package"] in pkg_id]
     unknown = [r for r in unknown if r["package"] in pkg_id]
     shielded, clean_with_rows = [], []
@@ -1044,8 +1253,11 @@ def write_all(conn, changes, usage, packages, caps, score_map,
         # a verdict an earlier run made (analysed_clean, or rows in the
         # table). Until 18 Oct every load wrote no_baseline over the
         # verdict of the release the window's start had moved onto.
-        known, shielded, clean_with_rows = shield_verdicts(
-            known, table_state(conn))
+        state = table_state(conn)
+        known, shielded, clean_with_rows = shield_verdicts(known, state)
+        # RULE C (NOTES §44), after rule B and from the same reading of
+        # the table.
+        known, kept_failed = keep_failed(known, state, accepted)
     for r in known + unknown:
         r["package_id"] = pkg_id[r["package"]]
     upsert = """
@@ -1133,6 +1345,7 @@ def write_all(conn, changes, usage, packages, caps, score_map,
           "analysis_status column\n  (migration 005).")
     if caps["analysis_status"]:
         print(describe_shield(shielded, clean_with_rows))
+        print(describe_kept_failed(kept_failed))
         # What the old default left behind, after this load: a release
         # reading `analysed` with 0 changes was written without a status
         # before 007. With 007 every such row in today's files has just
@@ -1233,21 +1446,61 @@ def write_all(conn, changes, usage, packages, caps, score_map,
               + "".join(f"\n{'':25}left out, {why}: {n:,}"
                         for why, n in left.items()))
 
-    # Same guard, same reason. usage.csv has never carried a duplicate
-    # symbol, but it is written by a resumable scanner and nothing in the
-    # schema stops it, so this costs nothing and removes a way for one
-    # transaction to die at row 38,000.
-    urows = (usage.rename(columns={"symbol": "symbol_path"})
-             [["symbol_path", "user_count"]]
-             .drop_duplicates("symbol_path", keep="last")
-             .to_dict("records"))
-    executemany(conn, """
-        INSERT INTO usage_index (symbol_path, user_count, computed_at)
-        VALUES (:symbol_path, :user_count, now())
-        ON CONFLICT (symbol_path) DO UPDATE
-            SET user_count = EXCLUDED.user_count, computed_at = now()
-    """, urows)
-    print(f"  usage_index   {len(urows):>7,}")
+    if write_usage:
+        # Same guard, same reason. usage.csv has never carried a duplicate
+        # symbol, but it is written by a resumable scanner and nothing in
+        # the schema stops it, so this costs nothing and removes a way for
+        # one transaction to die at row 38,000.
+        urows = (usage.rename(columns={"symbol": "symbol_path"})
+                 [["symbol_path", "user_count"]]
+                 .drop_duplicates("symbol_path", keep="last")
+                 .to_dict("records"))
+        executemany(conn, """
+            INSERT INTO usage_index (symbol_path, user_count, computed_at)
+            VALUES (:symbol_path, :user_count, now())
+            ON CONFLICT (symbol_path) DO UPDATE
+                SET user_count = EXCLUDED.user_count, computed_at = now()
+        """, urows)
+        print(f"  usage_index   {len(urows):>7,}")
+    else:
+        print("  usage_index   not written (--no-usage)")
+
+    if add_scores:
+        # PATH LENGTH'S SCORES FOR THIS LOAD'S ROWS, ADDED AND UPDATED
+        # (NOTES §44). No model_run row is written: the numbers in it are
+        # measured ones (artifacts/path_metrics.json, on the machine that
+        # trains), and a run that only adds releases has measured
+        # nothing. So the row has to be there. Nothing is deleted: a
+        # score of an earlier load on a row this load does not send
+        # stays, as the row does, and a score that is there and the same
+        # is not written again, so computed_at goes on saying when it
+        # was first that value.
+        version = path_version(SHIPPED_LABEL)
+        there = conn.execute(text(
+            "SELECT count(*) FROM model_run WHERE version = :v"),
+            {"v": version}).scalar() or 0
+        if not there:
+            sys.exit(f"--path-scores: the table has no model_run row "
+                     f"{version!r}. It is written once, from the machine "
+                     f"that has {PATH_METRICS}, with\n  python ml/db.py "
+                     "--scores --ranker path\nNothing was written.")
+        preds = [{"breakage_id": br_id[k], "model_version": version,
+                  "score": float(s)}
+                 for k, s in (score_map or {}).items() if k in br_id]
+        executemany(conn, """
+            INSERT INTO prediction (breakage_id, model_version, score,
+                                    computed_at)
+            VALUES (:breakage_id, :model_version, :score, now())
+            ON CONFLICT (breakage_id, model_version) DO UPDATE
+                SET score = EXCLUDED.score, computed_at = now()
+                WHERE prediction.score IS DISTINCT FROM EXCLUDED.score
+        """, preds)
+        unmatched = len(score_map or {}) - len(preds)
+        print(f"  prediction    {len(preds):>7,}   path length's, added or "
+              f"updated under {version}; none deleted"
+              + (f"   ({unmatched:,} scores had no breakage row)"
+                 if unmatched else ""))
+        return
 
     if score_map is None:
         print("\nNo predictions written (rerun with --scores). The API falls "
@@ -1436,7 +1689,7 @@ def score_everything(ranker: str = "model") -> dict:
 
 
 def dry_run(changes, usage, packages, releases=None,
-            signatures=None) -> None:
+            signatures=None, write_usage=True, add_scores=False) -> None:
     # Filtered to the packages the writer will create, as write_all does,
     # so the preview counts the same rows the load will write.
     names = {p["name"] for p in package_rows(changes, packages)}
@@ -1521,7 +1774,22 @@ def dry_run(changes, usage, packages, releases=None,
           + ("" if LOAD_MOVED_TO else
              f" ({moved:,} in the file are not loaded: LOAD_MOVED_TO is "
              "False)"))
-    print(f"  usage_index   {len(usage):>7,}")
+    print(f"  usage_index   {len(usage):>7,}" if write_usage else
+          "  usage_index   not written (--no-usage)")
+    if add_scores:
+        print(f"  prediction    {len(path_score_map(changes)):>7,}   path "
+              "length's scores for the rows above, added or updated\n"
+              f"{'':25}under {path_version(SHIPPED_LABEL)}; none deleted "
+              "(--path-scores)")
+    print("  rule C (NOTES §44): a release the table holds as "
+          "analysis_failed stays so when the files\n  give no changes for "
+          "it, unless it is named in ml/ingest/accepted_releases.txt. "
+          "That\n  needs the table; the load names them.")
+    gaps = lacking(changes, releases)
+    if gaps:
+        print("  rule D (NOTES §44.5): these files are from before 26 Dec "
+              "2026: " + ";\n  ".join(gaps) + ".\n  A table that holds what "
+              "only newer files give refuses them. That needs the table.")
 
     if analysed > broke:
         print(f"\n{analysed - broke} of those {analysed} packages produced no "
@@ -1539,7 +1807,7 @@ def dry_run(changes, usage, packages, releases=None,
     else:
         print("no key collisions — every change survives the insert.")
 
-    priv = int(kept["is_private"].sum())
+    priv = int(kept["is_private"].sum()) if len(kept) else 0
     print(f"private rows kept: {priv:,} ({priv / max(len(kept), 1):.1%}) — "
           "stored and hidden, never dropped")
     if len(kept):
@@ -1559,9 +1827,32 @@ def main() -> None:
                     help="whose scores --scores loads: path, path length "
                          "alone, the ranker that ships (NOTES §36.2); or "
                          "model, the model, kept as the fallback")
+    ap.add_argument("--no-usage", action="store_true",
+                    help="leave usage_index alone; data/usage.csv need "
+                         "not be there")
+    ap.add_argument("--path-scores", action="store_true",
+                    help="add and update path length's scores for this "
+                         "load's rows, from the rows themselves, under "
+                         "the model_run row that is there; nothing is "
+                         "deleted (NOTES §44)")
     args = ap.parse_args()
+    if args.scores and args.path_scores:
+        sys.exit("--scores replaces a version's scores whole, from "
+                 "data/features.csv; --path-scores adds this load's. "
+                 "Give one of the two.")
 
-    changes, usage, packages = load_frames()
+    if (not CHANGES.exists() and not RELEASES.exists()
+            and (DATA / "run.json").exists() and (DATA / "done.txt").exists()):
+        # A run that started from the published data and found nothing
+        # to analyse: a night on which no release came out.
+        print(f"The run in {DATA} analysed no release: nothing to load.")
+        return
+
+    # Asked for as it always was unless --no-usage is given: other
+    # scripts and tests put their own function in load_frames's place,
+    # one that takes nothing (scripts/test_path_ships.py).
+    changes, usage, packages = (load_frames(no_usage=True) if args.no_usage
+                                else load_frames())
     releases = load_releases()
     signatures = load_signatures()
     print(f"{len(changes):,} changes   {len(usage):,} used symbols   "
@@ -1577,18 +1868,28 @@ def main() -> None:
                   "had.\n")
 
     if args.dry_run:
-        dry_run(changes, usage, packages, releases, signatures)
+        dry_run(changes, usage, packages, releases, signatures,
+                write_usage=not args.no_usage, add_scores=args.path_scores)
         return
 
+    try:
+        accepted = get_accepted_releases()
+    except ValueError as e:
+        sys.exit(str(e))
     score_map = score_everything(args.ranker) if args.scores else None
     metrics = PATH_METRICS if args.ranker == "path" else METRICS
     if args.scores:
         print(f"scores: {args.ranker}, under the model_run row in {metrics}\n")
+    if args.path_scores:
+        score_map = path_score_map(changes)
+        print(f"scores: path length's, for this load's {len(score_map):,} "
+              "rows, added and updated\n")
     engine = connect()
     with engine.begin() as conn:
         caps = check_schema(conn, args.allow_missing_sub_target)
         write_all(conn, changes, usage, packages, caps, score_map, releases,
-                  metrics=metrics, signatures=signatures)
+                  metrics=metrics, signatures=signatures, accepted=accepted,
+                  write_usage=not args.no_usage, add_scores=args.path_scores)
     print("\ndone. Every write above is idempotent — rerun it any time.")
 
 

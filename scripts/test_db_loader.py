@@ -87,6 +87,47 @@ from the real differ; here it is what the loader sends:
  16. The dry run counts the lists and the releases that name their
      older version, and says that moved_to is not loaded.
 
+Five more from 26 Dec (NOTES §44), for a run that starts from the
+published data and is loaded by a role that may not delete:
+
+ 17. Rule C: a release the table holds as analysis_failed, with no rows,
+     stays analysis_failed when today's files call it analysed_clean or
+     no_baseline, and nothing of the file's finding is written for it,
+     unless the reviewed list names it. One that comes with rows, one
+     the table holds as anything else, and one the table does not hold
+     are written as they come. The load names the ones it kept.
+ 18. --no-usage: usage_index is not written, and usage.csv need not be
+     there. Without the option a missing usage.csv still stops the load.
+ 19. --path-scores: path length's scores for this load's rows, computed
+     from the rows (minus the public depth; a row with no depth as the
+     deepest of its release; the first row of a key; no row that is not
+     a change), equal to the scores scripts/build_bundle.py gives the
+     same rows. They are added and updated under the model_run row that
+     is there: no model_run row is written, a score that is the same is
+     left alone, and the load has no DELETE in it. Without that row the
+     load stops before any score is written.
+ 20. A run in which nothing broke has a releases.csv and no changes.csv:
+     its releases are loaded, with no change among them, and the dry run
+     counts them. A run that analysed no release at all is said to have
+     nothing to load, and no database is asked.
+ 21. --scores and --path-scores together are refused.
+ 22. The command hands all of it to the load: with --no-usage
+     --path-scores no usage row is sent, the scores are added, the
+     reviewed list kept in the repository is the one rule C reads, and
+     a list that cannot be read stops the load before the database is
+     asked. Without the two options the load is the one it was.
+
+One more from 27 Dec (NOTES §44.5):
+
+ 23. Rule D: files written before the columns of §43 are refused by a
+     table that holds what only newer files can have given it: a
+     parameter list, a moved parameter's positions, or the version a
+     clean release was compared with, when these files would empty it.
+     Each of the three is enough. Nothing is sent before the refusal.
+     Such files are still loaded, as often as wanted, into a table that
+     holds none of the three, and files with the columns are loaded
+     without a question.
+
 The same fixture was also loaded into a real Postgres built from the API side's
 migrations 001-006, 001-005 and 001-004, first with the old loader
 (reproducing both bugs exactly as Neon shows them) and then with this
@@ -105,7 +146,9 @@ import tempfile
 import pandas as pd
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import build_bundle as bb  # noqa: E402
 import ml.db as db  # noqa: E402
 
 PASS, FAIL = "  ok  ", "  FAIL"
@@ -183,6 +226,7 @@ def releases() -> pd.DataFrame:
         return db.load_releases()
     finally:
         db.RELEASES = original
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def by_key(rows: list) -> dict:
@@ -577,6 +621,7 @@ def releases_versions() -> pd.DataFrame:
         return db.load_releases()
     finally:
         db.RELEASES = original
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 CAPS_007 = {"sub_target": True, "inherited_by": True, "positive_rate": True,
@@ -1212,6 +1257,677 @@ def case_dry_run_009() -> None:
           (True, True, True))
 
 
+# --------------------------------------------- from the published data (§44)
+
+def case_keep_failed() -> None:
+    print("\n17. RULE C (§44): A RELEASE THAT HAD FAILED IS NOT MADE CLEAN "
+          "ON A RUN'S WORD")
+    row = {"package": "p", "released_at": "2026-10-01", "bump_type": "minor",
+           "version_from": "0.9"}
+    known = [{**row, "version": v, "analysis_status": s, "n_changes": n}
+             for v, s, n in [("1.0", "analysed_clean", 0),
+                             ("1.1", "no_baseline", 0),
+                             ("1.2", "analysed", 2),
+                             ("1.3", "analysed_clean", 0),
+                             ("1.4", "analysed_clean", 0),
+                             ("1.5", "analysed_clean", 0),
+                             ("1.6", "analysis_failed", 0),
+                             ("1.7", "analysed_clean", 0),
+                             ("1.8", "yanked", 0)]]
+    state = {("p", "1.0"): ("analysis_failed", 0, 0),
+             ("p", "1.1"): ("analysis_failed", 0, 0),
+             ("p", "1.2"): ("analysis_failed", 0, 0),
+             ("p", "1.3"): ("analysis_failed", 0, 0),
+             ("p", "1.4"): ("unknown", 0, 0),
+             ("p", "1.6"): ("analysis_failed", 0, 0),
+             ("p", "1.7"): ("analysis_failed", 0, 3),
+             ("p", "1.8"): ("analysis_failed", 0, 0)}
+    out, kept = db.keep_failed(known, state, {("p", "1.3"), ("q", "1.0")})
+    check("held as analysis_failed and now clean, or no_baseline: it stays "
+          "analysis_failed. With rows, on the reviewed list, held as "
+          "anything else, not held, failed again, held with rows, or "
+          "yanked now: written as it comes",
+          [(r["version"], r["analysis_status"]) for r in out],
+          [("1.0", "analysis_failed"), ("1.1", "analysis_failed"),
+           ("1.2", "analysed"), ("1.3", "analysed_clean"),
+           ("1.4", "analysed_clean"), ("1.5", "analysed_clean"),
+           ("1.6", "analysis_failed"), ("1.7", "analysed_clean"),
+           ("1.8", "yanked")])
+    check("the two it kept are named with what the file said",
+          kept, [("p", "1.0", "analysed_clean"), ("p", "1.1", "no_baseline")])
+    check("nothing of the file's finding is written for a release that "
+          "is kept: no count, no older version, no bump type; the date is",
+          {k: out[0][k] for k in ("n_changes", "version_from", "bump_type",
+                                  "kept", "released_at")},
+          {"n_changes": 0, "version_from": None, "bump_type": None,
+           "kept": True, "released_at": "2026-10-01"})
+    check("and a release that is not kept is the row it was",
+          (out[3] is known[3], out[2] is known[2]), (True, True))
+
+    # Through a load: delta 3.1.0 had failed and is clean in today's
+    # files, delta 3.2.0 likewise and reviewed.
+    chg = changes()
+    listed = pd.DataFrame({"package": ["alpha", "delta"],
+                           "download_rank": [1, 4],
+                           "github_repo": [None, None]})
+    state = [("delta", "3.1.0", "analysis_failed", 0, 0),
+             ("delta", "3.2.0", "analysis_failed", 0, 0)]
+
+    def load(accepted):
+        conn, out = StateConn(state), io.StringIO()
+        usage = pd.DataFrame({"symbol": ["alpha.f1"], "user_count": [4]})
+        with contextlib.redirect_stdout(out):
+            db.write_all(conn, chg, usage, listed, CAPS_009,
+                         None, releases_with_from(), accepted=accepted)
+        sent = {(r["package"], r["version"]):
+                (r["analysis_status"], r.get("version_from"),
+                 r.get("write_from")) for r in conn.rel}
+        return sent, out.getvalue()
+
+    sent, out = load({("delta", "3.2.0")})
+    check("in a load the kept release is sent as analysis_failed, with no "
+          "older version and not to overwrite the one the table has; the "
+          "reviewed one is sent clean, with the version it was compared "
+          "with",
+          (sent[("delta", "3.1.0")], sent[("delta", "3.2.0")]),
+          (("analysis_failed", None, False),
+           ("analysed_clean", "3.1.0", True)))
+    check("and the load names it",
+          ("kept as analysis_failed until they are reviewed: 1" in out,
+           "    delta 3.1.0: analysed_clean in the file" in out),
+          (True, True))
+    sent, out = load(frozenset())
+    check("with nothing reviewed both are kept",
+          (sent[("delta", "3.1.0")][0], sent[("delta", "3.2.0")][0],
+           "kept as analysis_failed until they are reviewed: 2" in out),
+          ("analysis_failed", "analysis_failed", True))
+
+
+class FilesAt:
+    """The loader's data files, pointed at a folder for one case."""
+
+    NAMES = {"DATA": "", "CHANGES": "changes.csv", "USAGE": "usage.csv",
+             "PACKAGES": "packages.csv", "RELEASES": "releases.csv",
+             "SIGNATURES": "signatures.csv"}
+
+    def __init__(self, folder):
+        self.folder, self.saved = pathlib.Path(folder), {}
+
+    def __enter__(self):
+        for name, file in self.NAMES.items():
+            self.saved[name] = getattr(db, name)
+            setattr(db, name, self.folder / file if file else self.folder)
+        return self.folder
+
+    def __exit__(self, *exc):
+        for name, value in self.saved.items():
+            setattr(db, name, value)
+
+
+def case_no_usage() -> None:
+    print("\n18. --no-usage: usage_index IS LEFT ALONE")
+    chg, rel = changes(), releases()
+    usage = pd.DataFrame({"symbol": ["alpha.f1"], "user_count": [4]})
+
+    def load(**more):
+        conn, out = FakeConn(), io.StringIO()
+        with contextlib.redirect_stdout(out):
+            db.write_all(conn, chg, usage, None, CAPS_009, None, rel, **more)
+        return (sum("INSERT INTO usage_index" in q for q in conn.sql),
+                "usage_index   not written (--no-usage)" in out.getvalue(),
+                len(conn.brk))
+
+    check("a load writes usage_index; with --no-usage it sends no "
+          "statement for it and says so; the rows are sent either way",
+          (load(), load(write_usage=False)),
+          ((1, False, len(chg)), (0, True, len(chg))))
+
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="breakrank-nousage-"))
+    try:
+        chg.to_csv(tmp / "changes.csv", index=False)
+        with FilesAt(tmp), contextlib.redirect_stdout(io.StringIO()):
+            got, usage_read, _ = db.load_frames(no_usage=True)
+            try:
+                db.load_frames()
+                stop = None
+            except SystemExit as e:
+                stop = str(e.code)
+        check("with --no-usage a folder with no usage.csv is read, with "
+              "no used symbol; without it the load stops there, as before",
+              (len(got), list(usage_read.columns), len(usage_read),
+               stop is not None and stop.endswith(
+                   "usage.csv not found — run the pipeline first.")),
+              (len(chg), ["symbol", "user_count"], 0, True))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+class AddingConn(ScoringConn):
+    """A ScoringConn that says whether the model_run row is there."""
+
+    def __init__(self, there: int):
+        super().__init__(0)
+        self.there, self.preds = there, []
+
+    def execute(self, stmt, params=None):
+        sql = str(stmt)
+        if "SELECT count(*) FROM model_run" in sql:
+            self.sql.append(sql)
+            self.asked = params["v"]
+            return _Result([(self.there,)])
+        if "INSERT INTO prediction" in sql:
+            self.preds += params
+        return super().execute(stmt, params)
+
+
+def case_path_scores() -> None:
+    print("\n19. --path-scores: THIS LOAD'S SCORES, ADDED AND UPDATED, "
+          "NOTHING DELETED")
+    chg = changes().copy()
+    chg["export_paths"] = ""
+    chg.loc[chg["symbol"] == "alpha.core.C.m", "export_paths"] = "alpha.C.m;alpha.m"
+    chg.loc[chg["symbol"] == "alpha.base.Mixin.go", "module_depth"] = None
+    more = chg[chg["symbol"] == "alpha.f1"].copy()
+    more["module_depth"] = 9                    # a second row of one key
+    version = dict(chg.iloc[0], symbol="alpha.__version__",
+                   kind="ATTRIBUTE_CHANGED_VALUE",
+                   explanation="x.py:1: alpha.__version__: Attribute value "
+                               "was changed: '1.0.0' -> '1.1.0'")
+    chg = pd.concat([chg, more, pd.DataFrame([version])], ignore_index=True)
+    got = db.path_score_map(chg)
+    check("minus the public depth: the module depth, or the depth of the "
+          "shortest export path when that is less; a row with no depth "
+          "scores as the deepest of its release; the first row of a key "
+          "counts; a row that is not a change gets none",
+          {k[2]: v for k, v in got.items()},
+          {"alpha.f1": -1.0, "alpha.f2": -1.0, "alpha.core.C.m": -1.0,
+           "alpha.base.Mixin.go": -1.0, "alpha.g": -1.0, "beta.a": -1.0,
+           "beta.b": -1.0, "beta.c": -1.0, "gamma.base.B.run": -3.0})
+    deep = changes().copy()
+    deep["export_paths"] = ""
+    deep.loc[deep["symbol"] == "alpha.g", "module_depth"] = 4
+    deep.loc[deep["symbol"] == "alpha.base.Mixin.go", "module_depth"] = None
+    check("no depth, and the deepest of its own release is 4 deep",
+          {k[2]: v for k, v in db.path_score_map(deep).items()
+           if k[1] == "1.3.0"},
+          {"alpha.base.Mixin.go": -4.0, "alpha.g": -4.0})
+
+    # The loader sends no row without a module depth (breakage_rows
+    # needs the number), so from here on every row has one.
+    chg.loc[chg["symbol"] == "alpha.base.Mixin.go", "module_depth"] = 3
+    chg["module_depth"] = chg["module_depth"].astype(int)
+    got = db.path_score_map(chg)
+    usage = pd.DataFrame({"symbol": pd.Series(dtype=str),
+                          "user_count": pd.Series(dtype=int)})
+    listed = pd.DataFrame({"package": ["alpha", "beta", "gamma"],
+                           "download_rank": [1, 2, 3],
+                           "github_repo": [None, None, None]})
+    with contextlib.redirect_stdout(io.StringIO()):
+        plan = bb.plan(chg, usage, listed, None)
+    check("the same scores as scripts/build_bundle.py gives these rows, "
+          "nine of them",
+          (got, len(got)),
+          ({tuple(c[k] for k in bb.KEY): c["score"]
+            for c in plan["changes"]}, 9))
+    check("nothing scored in a frame with no row",
+          db.path_score_map(chg.iloc[0:0]), {})
+
+    rel = releases()
+
+    def load(there):
+        conn, out, code = AddingConn(there), io.StringIO(), None
+        try:
+            with contextlib.redirect_stdout(out):
+                db.write_all(conn, chg, usage, None, CAPS_009, got, rel,
+                             write_usage=False, add_scores=True)
+        except SystemExit as e:
+            code = str(e.code)
+        return conn, out.getvalue(), code
+
+    conn, out, code = load(1)
+    pred = [flat(q) for q in conn.sql if "INSERT INTO prediction" in q]
+    check("the load asks for path length's model_run row, sends one score "
+          "for each row it sent, under that version, and says so",
+          (code, conn.asked, len(conn.preds), len(conn.brk),
+           {p["model_version"] for p in conn.preds},
+           "prediction          9   path length's, added or updated under "
+           "path-length; none deleted" in out),
+          (None, "path-length", 9, 9, {"path-length"}, True))
+    check("a score that is there is updated only if it is another one",
+          (len(pred), "ON CONFLICT (breakage_id, model_version) DO UPDATE "
+           "SET score = EXCLUDED.score, computed_at = now() WHERE "
+           "prediction.score IS DISTINCT FROM EXCLUDED.score" in pred[0]),
+          (1, True))
+    check("no statement of the load deletes, none writes a model_run row, "
+          "and none writes usage_index",
+          [any(word in q for q in conn.sql)
+           for word in ("DELETE", "INSERT INTO model_run",
+                        "INSERT INTO usage_index")],
+          [False, False, False])
+    conn, out, code = load(0)
+    check("without that row the load stops before any score is sent, and "
+          "says how the row is written",
+          (code is not None and "has no model_run row 'path-length'" in code
+           and "python ml/db.py --scores --ranker path" in code
+           and code.endswith("Nothing was written."), conn.preds),
+          (True, []))
+
+
+def case_nothing_broke() -> None:
+    print("\n20. A RUN IN WHICH NOTHING BROKE, AND ONE THAT ANALYSED NOTHING")
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="breakrank-quiet-"))
+    try:
+        (tmp / "releases.csv").write_text(
+            "package,version,released_at,status,n_changes,version_from\n"
+            "delta,3.3.0,2026-10-01,analysed_clean,0,3.2.0\n"
+            "delta,3.4.0,2026-11-01,analysed_clean,0,3.3.0\n")
+        (tmp / "packages.csv").write_text(
+            "package,download_rank,github_repo\ndelta,4,\nalpha,1,\n")
+        with FilesAt(tmp):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                chg, usage, packages = db.load_frames(no_usage=True)
+                rel = db.load_releases()
+            conn = AddingConn(1)
+            with contextlib.redirect_stdout(io.StringIO()):
+                db.write_all(conn, chg, usage, packages, CAPS_009,
+                             db.path_score_map(chg), rel, write_usage=False,
+                             add_scores=True)
+            dry = io.StringIO()
+            with contextlib.redirect_stdout(dry):
+                db.dry_run(chg, usage, packages, rel, None,
+                           write_usage=False, add_scores=True)
+        check("releases.csv and no changes.csv: read as a run with no "
+              "change, and said so",
+              (len(chg), "version_to" in chg.columns,
+               "a run in which nothing broke" in out.getvalue()),
+              (0, True, True))
+        check("its two clean releases are sent with the version each was "
+              "compared with, both packages are, and no row and no score",
+              (sorted((r["version"], r["analysis_status"], r["version_from"])
+                      for r in conn.rel), sorted(conn.pkg), conn.brk,
+               conn.preds),
+              ([("3.3.0", "analysed_clean", "3.2.0"),
+                ("3.4.0", "analysed_clean", "3.3.0")], ["alpha", "delta"],
+               [], []))
+        check("the dry run counts the same",
+              ("  release             2" in dry.getvalue(),
+               "  breakage            0" in dry.getvalue(),
+               "  prediction          0" in dry.getvalue(),
+               "usage_index   not written (--no-usage)" in dry.getvalue()),
+              (True, True, True, True))
+
+        (tmp / "releases.csv").unlink()
+        (tmp / "run.json").write_text("{}")
+        (tmp / "done.txt").write_text("alpha\ndelta\n")
+
+        def no_database():
+            raise AssertionError("a database was asked for")
+
+        real_connect, real_argv = db.connect, sys.argv
+        db.connect, sys.argv = no_database, ["db.py", "--no-usage",
+                                              "--path-scores"]
+        try:
+            with FilesAt(tmp):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    db.main()
+                (tmp / "run.json").unlink()
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        db.main()
+                    stop = None
+                except SystemExit as e:
+                    stop = str(e.code)
+        finally:
+            db.connect, sys.argv = real_connect, real_argv
+        check("a run that started from the published data and analysed no "
+              "release: nothing to load, and no database is asked; a "
+              "folder that is not such a run stops as before",
+              (out.getvalue().strip().endswith(
+                  "analysed no release: nothing to load."),
+               stop is not None and stop.endswith(
+                   "changes.csv not found — run the pipeline first.")),
+              (True, True))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def case_two_score_options() -> None:
+    print("\n21. --scores AND --path-scores ARE TWO WAYS, NOT ONE")
+    real_argv = sys.argv
+    sys.argv = ["db.py", "--scores", "--path-scores"]
+    try:
+        db.main()
+        stop = None
+    except SystemExit as e:
+        stop = str(e.code)
+    finally:
+        sys.argv = real_argv
+    check("given together they are refused before anything is read",
+          stop is not None and stop.endswith("Give one of the two."), True)
+
+
+class Engine:
+    """What db.connect() gives, with a stand-in connection inside."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def begin(self):
+        return self
+
+    def __enter__(self):
+        return self.conn
+
+    def __exit__(self, *exc):
+        return False
+
+
+class LoadConn(AddingConn):
+    """An AddingConn whose release table holds two failed releases."""
+
+    def execute(self, stmt, params=None):
+        if "SELECT p.name, r.version, r.analysis_status" in str(stmt):
+            self.sql.append(str(stmt))
+            return _Result([("delta", "3.1.0", "analysis_failed", 0, 0),
+                            ("delta", "3.2.0", "analysis_failed", 0, 0)])
+        return super().execute(stmt, params)
+
+
+def case_command() -> None:
+    print("\n22. THE COMMAND HANDS IT ALL TO THE LOAD")
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="breakrank-command-"))
+    real = (db.connect, db.check_schema, db.get_accepted_releases, sys.argv)
+    try:
+        changes().to_csv(tmp / "changes.csv", index=False)
+        releases_with_from().to_csv(tmp / "releases.csv", index=False)
+        pd.DataFrame({"symbol": ["alpha.f1"], "user_count": [4]}).to_csv(
+            tmp / "usage.csv", index=False)
+        pd.DataFrame({"package": ["alpha", "delta"], "download_rank": [1, 4],
+                      "github_repo": [None, None]}).to_csv(
+            tmp / "packages.csv", index=False)
+
+        def load(argv, accepted={("delta", "3.2.0")}):
+            conn = LoadConn(1)
+            db.connect = lambda: Engine(conn)
+            db.check_schema = lambda c, lossy: CAPS_009
+
+            def reviewed():
+                if isinstance(accepted, Exception):
+                    raise accepted
+                return accepted
+
+            db.get_accepted_releases = reviewed
+            sys.argv = ["db.py"] + argv
+            out, stop = io.StringIO(), None
+            try:
+                with FilesAt(tmp), contextlib.redirect_stdout(out):
+                    db.main()
+            except SystemExit as e:
+                stop = str(e.code)
+            status = {r["version"]: r["analysis_status"] for r in conn.rel
+                      if r["package"] == "delta"}
+            return (stop, sum("INSERT INTO usage_index" in q
+                              for q in conn.sql), len(conn.preds),
+                    status.get("3.1.0"), status.get("3.2.0"),
+                    any("DELETE" in q for q in conn.sql), len(conn.sql),
+                    "usage_index   not written (--no-usage)"
+                    in out.getvalue())
+
+        got = load(["--no-usage", "--path-scores"])
+        check("--no-usage --path-scores: no usage row, and the load says "
+              "that it wrote none; a score for each of the nine rows, "
+              "nothing deleted; the release that had failed and is "
+              "reviewed is written clean, the other one stays failed",
+              got[:6] + got[7:],
+              (None, 0, 9, "analysis_failed", "analysed_clean", False, True))
+        got = load([])
+        check("without the two options: usage is written, no score is, "
+              "and rule C holds all the same",
+              got[:6] + got[7:],
+              (None, 1, 0, "analysis_failed", "analysed_clean", False,
+               False))
+        check("with nothing on the reviewed list both stay failed",
+              load(["--no-usage"], accepted=set())[3:5],
+              ("analysis_failed", "analysis_failed"))
+        got = load(["--no-usage", "--path-scores"],
+                   accepted=ValueError("accepted_releases.txt, line 9: a "
+                                       "package and a version are expected"))
+        check("a reviewed list that cannot be read stops the load before "
+              "the database is asked",
+              (got[0], got[6]),
+              ("accepted_releases.txt, line 9: a package and a version are "
+               "expected", 0))
+        (tmp / "usage.csv").unlink()
+        got, plain = load(["--no-usage", "--path-scores"]), load([])
+        check("the folder of a run has no usage.csv: with --no-usage the "
+              "command loads it all the same, without it the command stops "
+              "there, as before, and the database is not asked",
+              (got[0], got[1], got[2], plain[0] is not None
+               and plain[0].endswith("usage.csv not found — run the "
+                                     "pipeline first."), plain[6]),
+              (None, 0, 9, True, 0))
+    finally:
+        db.connect, db.check_schema, db.get_accepted_releases, sys.argv = real
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+class NewerConn(AddingConn):
+    """A table that a run with the columns of §43 has been loaded into:
+    how many parameter lists it holds, how many rows with positions, and
+    the clean releases that name the version they were compared with."""
+
+    def __init__(self, lists=0, moved=0, clean=()):
+        super().__init__(1)
+        self.lists, self.moved, self.clean = lists, moved, list(clean)
+
+    def execute(self, stmt, params=None):
+        sql = flat(str(stmt))
+        for mark, answer in (
+                ("SELECT count(*) FROM signature_change", [(self.lists,)]),
+                ("old_position", [(self.moved,)]),
+                ("version_from IS NOT NULL", self.clean)):
+            if sql.startswith("SELECT") and mark in sql:
+                self.sql.append(sql)
+                return _Result(answer)
+        return super().execute(stmt, params)
+
+    def questions(self):
+        """Which of the three things rule D asked the table for before
+        the first row was sent."""
+        first = next((i for i, q in enumerate(self.sql)
+                      if q.lstrip().startswith("INSERT")), len(self.sql))
+        return [name for name, mark in (
+            ("lists", "FROM signature_change"), ("positions", "old_position"),
+            ("older versions", "version_from IS NOT NULL"))
+            if any(mark in q for q in self.sql[:first])]
+
+
+def with_positions(chg: pd.DataFrame) -> pd.DataFrame:
+    """The same rows as a run writes them now: the three columns are
+    there, and these rows have nothing to say in them."""
+    return chg.assign(old_position="", new_position="", moved_to="")
+
+
+def case_older_files() -> None:
+    print("\n23. RULE D (§44.5): FILES FROM BEFORE THE COLUMNS OF §43 ARE NOT "
+          "LOADED OVER WHAT NEWER ONES GAVE")
+    from ml.ingest.run_ingest import CHANGE_COLS
+
+    no_from = "releases.csv has no column version_from"
+    no_pos = "changes.csv has no columns old_position and new_position"
+    check("what the files lack: both of September's lack their columns; a "
+          "run made now lacks none, with nothing in the cells too, and with "
+          "no row at all; with no releases.csv only changes.csv is asked "
+          "about",
+          [db.lacking(changes(), releases()),
+           db.lacking(with_positions(changes()), releases_with_from()),
+           db.lacking(pd.DataFrame(columns=CHANGE_COLS),
+                      releases_with_from()),
+           db.lacking(changes(), None),
+           db.lacking(with_positions(changes()), None)],
+          [[no_from, no_pos], [], [], [no_pos], []])
+
+    def load(conn, chg, rel, caps=CAPS_009, packages=None):
+        try:
+            return None, _load(conn, chg, rel, caps, packages)
+        except SystemExit as e:
+            return str(e.code), ""
+
+    def sent(conn):
+        return sum(q.lstrip().startswith("INSERT") for q in conn.sql)
+
+    # alpha 1.2.0 and 1.4.0 are clean in these files. delta 3.1.0 is too,
+    # and delta is in no packages.csv here, so the load does not write
+    # it. omega is in none of the files.
+    clean = [("alpha", "1.2.0"), ("alpha", "1.4.0"), ("delta", "3.1.0"),
+             ("omega", "1.0")]
+    conn = NewerConn(lists=3, moved=2, clean=clean)
+    stop, _ = load(conn, changes(), releases())
+    check("over a table that holds all three the load stops, with what the "
+          "files lack, what the table holds and what the load would do",
+          stop,
+          "These files are older than what the table holds (rule D, NOTES "
+          "§44.5):\n"
+          "  releases.csv has no column version_from\n"
+          "  changes.csv has no columns old_position and new_position\n"
+          "The table has been loaded from newer files. It holds\n"
+          "  the version that 2 clean release(s) of these files were "
+          "compared with\n"
+          "  the two positions of 2 moved parameter(s)\n"
+          "  3 parameter list(s)\n"
+          "and this load would empty what these files do not have. Nothing "
+          "was written.\n"
+          "Load the files of a run made since 26 Dec 2026, when those "
+          "columns came.")
+    check("and the three questions are all the table was sent",
+          conn.sql,
+          ["SELECT p.name, r.version FROM release r JOIN package p ON "
+           "p.id = r.package_id WHERE r.analysis_status = "
+           "'analysed_clean' AND r.version_from IS NOT NULL",
+           "SELECT count(*) FROM breakage WHERE (detail -> "
+           "'old_position') IS NOT NULL",
+           "SELECT count(*) FROM signature_change"])
+
+    def only(stop):
+        return [] if stop is None else [
+            line.strip() for line in stop.split("It holds\n")[1].split(
+                "\nand this load")[0].splitlines()]
+
+    check("each of the three is enough by itself, and is named alone",
+          [only(load(NewerConn(**held), changes(), releases())[0])
+           for held in ({"lists": 1}, {"moved": 1},
+                        {"clean": [("alpha", "1.4.0")]})],
+          [["1 parameter list(s)"],
+           ["the two positions of 1 moved parameter(s)"],
+           ["the version that 1 clean release(s) of these files were "
+            "compared with"]])
+
+    listed = pd.DataFrame({"package": ["alpha", "delta"],
+                           "download_rank": [1, 4],
+                           "github_repo": [None, None]})
+    check("delta's clean release counts once the load writes delta",
+          only(load(NewerConn(clean=[("delta", "3.1.0")]), changes(),
+                    releases(), packages=listed)[0]),
+          ["the version that 1 clean release(s) of these files were "
+           "compared with"])
+
+    # The second fixture: epsilon 1.1.0 changed its version string only,
+    # so it is clean, and changes.csv names the version it was compared
+    # with, as it always has. epsilon 1.4.0 is clean in releases.csv
+    # alone. epsilon 1.2.0 has rows.
+    chg, rel = changes_versions(), releases_versions()
+    conn = NewerConn(clean=[("epsilon", "1.1.0"), ("epsilon", "1.0.0"),
+                            ("omega", "1.0")])
+    stop, out = load(conn, chg, rel)
+    check("a table that holds none of the three is loaded from the older "
+          "files as before, the second time too: the version of a clean "
+          "release that these files give themselves is no sign, nor is one "
+          "on a release they do not call clean, or do not hold",
+          (stop, sent(conn) > 0, len(conn.brk),
+           "rule D (NOTES §44.5): these files are from before 26 Dec 2026"
+           in out, "holds nothing that only newer files give" in out),
+          (None, True, 4, True, True))
+    check("and the one these files would empty is",
+          only(load(NewerConn(clean=[("epsilon", "1.1.0"),
+                                     ("epsilon", "1.4.0")]), chg, rel)[0]),
+          ["the version that 1 clean release(s) of these files were "
+           "compared with"])
+
+    full = NewerConn(lists=3, moved=2, clean=clean)
+    stop, out = load(full, with_positions(changes()), releases_with_from())
+    check("files with the columns are loaded over all of it, and the table "
+          "is asked none of the three questions",
+          (stop, len(full.brk), full.questions(), "rule D" in out),
+          (None, 9, [], False))
+
+    def lacks(stop):
+        return [] if stop is None else [
+            line.strip() for line in stop.split("§44.5):\n")[1].split(
+                "\nThe table has")[0].splitlines()]
+
+    check("one of the two files older is enough, and it alone is named",
+          [lacks(load(NewerConn(lists=3), chg, rel)[0])
+           for chg, rel in ((with_positions(changes()), releases()),
+                            (changes(), releases_with_from()))],
+          [[no_from], [no_pos]])
+
+    bare = NewerConn(lists=3, moved=0, clean=clean)
+    stop, _ = load(bare, changes(), releases(), CAPS_007)
+    moved = NewerConn(lists=3, moved=2, clean=clean)
+    check("a database without migrations 008 and 009 is asked only for the "
+          "positions, which need neither, and stops on them",
+          (stop, bare.questions(),
+           only(load(moved, changes(), releases(), CAPS_007)[0])),
+          (None, ["positions"],
+           ["the two positions of 2 moved parameter(s)"]))
+
+    # Through the command, and in the dry run.
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="breakrank-older-"))
+    real = (db.connect, db.check_schema, db.get_accepted_releases, sys.argv)
+    try:
+        pd.DataFrame({"symbol": ["alpha.f1"], "user_count": [4]}).to_csv(
+            tmp / "usage.csv", index=False)
+
+        def command(argv, chg, rel):
+            chg.to_csv(tmp / "changes.csv", index=False)
+            rel.to_csv(tmp / "releases.csv", index=False)
+            conn = NewerConn(lists=3, moved=2, clean=clean)
+            db.connect = lambda: Engine(conn)
+            db.check_schema = lambda c, lossy: CAPS_009
+            db.get_accepted_releases = set
+            sys.argv = ["db.py"] + argv
+            out, stop = io.StringIO(), None
+            try:
+                with FilesAt(tmp), contextlib.redirect_stdout(out):
+                    db.main()
+            except SystemExit as e:
+                stop = str(e.code)
+            return stop, sent(conn), len(conn.sql), out.getvalue()
+
+        old = (changes(), releases())
+        new = (with_positions(changes()), releases_with_from())
+        stop, n, _, out = command([], *old)
+        check("the command stops the same way: nothing sent, and the word "
+              "done is not said",
+              (stop is not None and stop.startswith("These files are older"),
+               n, "done." in out), (True, 0, False))
+        stop, n, _, out = command([], *new)
+        check("and loads a run's files made now",
+              (stop, n > 0, "done." in out), (None, True, True))
+        line = ("rule D (NOTES §44.5): these files are from before 26 Dec "
+                "2026")
+        got = [command(["--dry-run"], *files) for files in (old, new)]
+        check("the dry run asks no database, and says of the older files "
+              "only that the load may refuse them",
+              [(stop, asked, line in out) for stop, _, asked, out in got],
+              [(None, 0, True), (None, 0, False)])
+    finally:
+        db.connect, db.check_schema, db.get_accepted_releases, sys.argv = real
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> None:
     chg, rel = changes(), releases()
     check("load_releases collapses the duplicate delta 3.2.0 row",
@@ -1234,6 +1950,13 @@ def main() -> None:
     case_lists()
     case_schema_009()
     case_dry_run_009()
+    case_keep_failed()
+    case_no_usage()
+    case_path_scores()
+    case_nothing_broke()
+    case_two_score_options()
+    case_command()
+    case_older_files()
 
     print("\n" + "=" * 60)
     if failures:
