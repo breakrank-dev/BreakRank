@@ -6,14 +6,21 @@ given, never into the frozen dataset, and with no child left behind?
     python scripts/test_ingest_run.py
 
 No network. The children here are stand-ins, except in case 7: small
-programs that take the same eight arguments as the real child
-(run_ingest.WORKER) and then do one thing each, by the package's name:
+programs that take the real child's arguments (run_ingest.WORKER; the
+ninth, what the dataset holds of the package, is empty here and has its
+own test, scripts/test_ingest_held.py) and then do one thing each, by
+the package's name:
   ok-*          one row, one release with the version it was compared
                 with, one parameter list, the package's metadata
   kill-always   kills itself, every time
   kill-once     kills itself the first time and is fine the second
   kill-dirty    leaves unpacked source behind, then kills itself
   boom          prints an error and exits with code 3
+  boom-path     the same, and the error names the folder the source is
+                unpacked into
+  slow-told     tells the run that its limit is 6 seconds now, and takes 3
+  slow-untold   takes 3 seconds and tells the run nothing
+  slow-past     tells the run that its limit is 2 seconds, and takes 8
   alarm         reports that the package's own alarm went off
   stuck*        sleeps past the parent's limit
 Each stand-in also writes one line to a log when it starts, so the test
@@ -33,7 +40,8 @@ What is expected:
                stage `killed` with the signal's number; boom is
                `pipeline` with the last line it printed; alarm and stuck
                are `timeout`. Every package is marked done, the parent
-               wrote its six files and nothing else (signatures.csv
+               wrote its six files, how long each was at the last
+               finished package, and nothing else (signatures.csv
                among them, with the pipeline's header and one list
                for each of the three; releases.csv with the version
                each release was compared with), no child is left
@@ -67,7 +75,8 @@ What is expected:
                with an older header is refused, and so is a
                releases.csv from before it had version_from and a
                signatures.csv with other columns, each named and each
-               kept as it was. A data file that is
+               kept as it was, with nothing beside it but the lock. A
+               data file that is
                missing or cannot be read is told apart from one that
                names no file, and the command says so.
                process_package has no default folder. The command is
@@ -131,6 +140,38 @@ What is expected:
                directory on its import path. When the process that
                started it is killed outright, it ends by itself within
                seconds and deletes what it had unpacked.
+
+  a kill's     a run that is killed after it wrote a package's rows and
+  leftovers    before it wrote the package's name, and one killed after
+               the name and before the files' lengths: the rerun takes
+               out what was written after the last finished package,
+               says so, and ends with every package's rows once, byte
+               for byte what a run that was never killed leaves. Half a
+               line at the end of a file goes the same way, and a file
+               that was not there at the last finished package is
+               removed. The lengths are written down also when the
+               only thing a run did was to leave a package out on a
+               Mac. A folder with a file shorter than written down,
+               one of its files gone, or lengths that cannot be read is
+               refused and left as it is. A folder without the lengths
+               is carried on as before.
+  one run at   while a run is alive in a folder, a second one is
+  a time       refused there and changes nothing, with --restart too;
+               when the first has ended the folder is free again.
+  the          a failure's message does not name this machine's
+  machine's    folders: the unpack folder is data/sdists, the repository
+  folders      and the home folder are named as such, the longest first.
+               So for a download that fails and for a child that broke.
+  a long       the limit is for one window of releases: a chain of 7
+  chain        with windows of 6 gets two limits, 136 get 23. The
+               package's own alarm is set again once its chain is
+               known, and the run is told. A child that told the run of
+               a longer limit is not killed at the first one; one that
+               did not, or that runs past the longer one too, is, and
+               the failure names the limit that held. The real child
+               does tell: the same package finishes with windows of 2,
+               under a run that would have killed it at the first
+               limit, and times out with a window of 6.
 
 The stand-ins take two more names for the stopping cases:
   kill-then-stuck  kills itself the first time, never ends the second
@@ -232,6 +273,17 @@ if name == "boom":
     print("Traceback (most recent call last):")
     print("ValueError: the stand-in broke on purpose")
     sys.exit(3)
+if name == "boom-path":
+    print("FileNotFoundError: " + str(sdists.resolve() / name / "x.py")
+          + " under " + sys.argv[1])
+    sys.exit(3)
+if name.startswith("slow-"):
+    told, takes = {"slow-told": (6, 3), "slow-untold": (0, 3),
+                   "slow-past": (2, 8)}[name]
+    if told:
+        with open(result + ".limit", "w") as f:
+            f.write(str(told))
+    time.sleep(takes)
 if name.startswith("stuck") or name == "kill-then-stuck":
     time.sleep(60)
 if name.startswith("watch"):
@@ -251,7 +303,8 @@ else:
                version_to="2.0", symbol=name + ".f", kind="OBJECT_REMOVED",
                released_at="2026-12-01")
     payload = {"status": "ok", "rows": [row], "failures": [],
-               "meta": [{"package": name, "download_rank": rank,
+               "meta": [{"package": name, "not_picked_up": "",
+                         "download_rank": rank,
                          "github_repo": None}],
                "rels": [{"package": name, "version": "2.0",
                          "released_at": "2026-12-01", "status": "analysed",
@@ -440,12 +493,18 @@ def case_run(tmp):
           ((files.sdists / "kill-dirty").exists(), len(ri._children),
            len(pids_of(files.out)), none_alive(pids_of(files.out))),
           (False, 0, 11, True))
-    check("the parent wrote its six files and nothing else",
+    check("the parent wrote its six files, how long each was at the last "
+          "finished package, and nothing else",
           sorted(p.name for p in files.out.iterdir()
                  if p.suffix not in (".log", ".flag")
                  and p.name not in ("sdists", "running")),
           ["changes.csv", "done.txt", "failures.csv", "packages.csv",
-           "releases.csv", "signatures.csv"])
+           "releases.csv", "signatures.csv", "written.json"])
+    check("and the lengths written down are the files' own",
+          json.loads((files.out / "written.json").read_text()),
+          {name: (files.out / name).stat().st_size
+           for name in ("changes.csv", "done.txt", "failures.csv",
+                        "packages.csv", "releases.csv", "signatures.csv")})
     check("every child is told which process started it, and the run "
           "does not report that it was stopped",
           (set(lines(files.out / "parents.log")), counts["interrupted"]),
@@ -741,9 +800,9 @@ def refusal(tmp):
                      sorted(q.name for q in folder.iterdir()))
     check("a releases.csv from before version_from and a signatures.csv "
           "with other columns are refused too: each is named, kept as it "
-          "was, and nothing is written beside it",
+          "was, and nothing is written beside it but the lock",
           got,
-          {name: (True, True, header + "\n", [name])
+          {name: (True, True, header + "\n", sorted([name, "run.lock"]))
            for name, header in headers.items()})
 
 
@@ -815,7 +874,7 @@ def case_row(tmp):
         within = ri.process_package("tiny", 7, 6, 60, pathlib.Path("."))[0]
         # Started in a folder above it.
         os.chdir(tmp)
-        rows, fails, meta, rels, sigs = ri.process_package(
+        rows, fails, meta, rels, sigs, _left = ri.process_package(
             "tiny", 7, 6, 60, sdists)
         nest_above = ri.process_package("nest", 9, 6, 60, sdists)
         # A version that has no module named like the package.
@@ -1282,9 +1341,13 @@ BODIES = {"1.0": "def keep():\n    return 1\n\n\ndef gone():\n    return 2\n",
 
 
 def releases(name, last_n):
+    # `long` has six releases whatever window is asked for, as a package
+    # has in a run that starts from the published data.
+    versions = (("1.0", "2.0", "3.0", "4.0", "5.0", "6.0") if name == "long"
+                else ("1.0", "2.0"))
     found = [{"version": v, "url": "local:" + v,
               "uploaded": "2026-12-0%%dT00:00:00" %% (i + 1)}
-             for i, v in enumerate(("1.0", "2.0"))]
+             for i, v in enumerate(versions)]
     return found, {"github_repo": None}, []
 
 
@@ -1293,7 +1356,10 @@ def unpack(url, dest):
     name, version = dest.parent.name, dest.name
     root = dest / (name + "-" + version)
     (root / name).mkdir(parents=True)
-    (root / name / "__init__.py").write_text(BODIES[version])
+    (root / name / "__init__.py").write_text(
+        BODIES.get(version, BODIES["2.0"]))
+    if name == "long":
+        time.sleep(3)
     with open(box / "child.log", "a") as f:
         f.write(json.dumps({
             "cwd": os.getcwd(), "parent": sys.argv[8],
@@ -1359,6 +1425,26 @@ def case_real_child(tmp):
           (2, [(str(run.pid), os.path.realpath(out / "sdists" / "tiny"),
                 False)]))
 
+    said = {}
+    for mode in ("real-long", "real-short"):
+        out, run = start_run(tmp, mode, mode, ["long"])
+        printed, code, seconds = end_of(run, 60)
+        try:
+            got = json.loads(printed.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            got = {"not a result": printed}
+        said[mode] = (code, got.get("status"), got.get("failures"),
+                      len(got.get("compared_with", [])))
+    check("the real child with a chain of six releases that take six "
+          "seconds to fetch and a limit of four: with windows of two it "
+          "gives itself three limits and tells the run, which would have "
+          "killed it at five seconds, and finishes with its six "
+          "releases; with a window of six the limit holds and it times "
+          "out, and says which limit",
+          said,
+          {"real-long": (0, "ok", [], 6),
+           "real-short": (0, "timeout", {"limit": 4}, 0)})
+
     out, run = start_run(tmp, "real-killed", "real-child", ["hold"])
     wait_until(lambda: len(lines(out / "child.log")) == 2,
                "the real child to have unpacked both versions")
@@ -1374,6 +1460,246 @@ def case_real_child(tmp):
           (-9, True, 1, True, False))
 
 
+def case_leftovers(tmp):
+    print("\n8. WHAT A KILL LEAVES, ONE RUN AT A TIME, THE MACHINE'S FOLDERS, "
+          "A LONG CHAIN")
+    three = ["ok-a", "ok-b", "ok-c"]
+    fixed = [{"name": n, "rank": i + 1}
+             for i, n in enumerate(three + ["ok-d"])]
+    real = (ri.get_fixed_packages, ri.WORKER, sys.platform, ri.GRACE_S)
+    ri.get_fixed_packages = lambda limit=None: fixed[:limit]
+    ri.WORKER = STAND_IN
+    sys.platform = "linux"
+    data = ("changes.csv", "releases.csv", "packages.csv", "signatures.csv",
+            "done.txt")
+
+    def kept(out):
+        return {name: (out / name).read_bytes() for name in data
+                if (out / name).exists()}
+
+    def command(out, n=3, *more):
+        return run_main(["--packages", str(n), "--workers", "1", "--out",
+                         str(out), *more])
+
+    try:
+        never = tmp / "never-killed"
+        command(never)
+        whole = kept(never)
+
+        out, run = start_run(tmp, "kill-mark", "kill-mark", three)
+        _, code, _ = end_of(run)
+        check("a run killed when it had written its second package's rows "
+              "and not yet its name: the rows are there, the name is not",
+              (code, lines(out / "done.txt"),
+               column(out / "changes.csv", "package"),
+               json.loads((out / "written.json").read_text())["changes.csv"]
+               < (out / "changes.csv").stat().st_size),
+              (-9, ["ok-a"], ["ok-a", "ok-b"], True))
+        stop, printed = command(out)
+        check("the rerun takes out what was written after the last "
+              "finished package, says so, and ends with every package's "
+              "rows once: byte for byte what a run that was never killed "
+              "leaves",
+              (stop, "is taken out again" in printed,
+               "  changes.csv: " in printed, "  done.txt: " in printed,
+               "1 already done, 2 to go" in printed, kept(out) == whole),
+              (None, True, True, False, True, True))
+
+        out, run = start_run(tmp, "kill-noted", "kill-noted", three)
+        _, code, _ = end_of(run)
+        check("a run killed when it had written the name and not yet how "
+              "long the files are: the name is there",
+              (code, lines(out / "done.txt")), (-9, ["ok-a", "ok-b"]))
+        stop, printed = command(out)
+        check("the rerun takes the name out with the rows, does the "
+              "package again, and ends the same way",
+              (stop, "  done.txt: 5 bytes" in printed,
+               "1 already done, 2 to go" in printed, kept(out) == whole),
+              (None, True, True, True))
+
+        half = tmp / "half-a-line"
+        command(half)
+        with (half / "changes.csv").open("a") as f:
+            f.write("ok-d,4,1.0")                       # half a row
+        with (half / "releases.csv").open("a") as f:
+            f.write("ok-d,2.0,2026-12-01,analysed,1,1.0\n")
+        with (half / "failures.csv").open("a") as f:    # a file begun
+            f.write("package,stage,detail,error_type,message\n"
+                    "ok-d,killed,,KilledBySignal,x\n")
+        stop, printed = command(half, 4)
+        four = tmp / "never-killed-four"
+        command(four, 4)
+        check("half a line at the end of a file, a whole row with no name "
+              "behind it, and a file that was not there at the last "
+              "finished package: all taken out, and the fourth package's "
+              "rows are written once, as in a run that was never killed",
+              (stop, kept(half) == kept(four),
+               (half / "failures.csv").exists(),
+               column(half / "changes.csv", "package")),
+              (None, True, False, ["ok-a", "ok-b", "ok-c", "ok-d"]))
+
+        def refused(label, damage):
+            folder = tmp / label
+            command(folder)
+            damage(folder)
+            before = contents(folder)
+            stop, _ = command(folder, 4)
+            return ((stop or "").replace(str(folder) + "/", "")
+                    .split(".\n")[0], contents(folder) == before)
+
+        check("a folder with a name taken out of done.txt by hand, with a "
+              "file gone, or with lengths that cannot be read is refused "
+              "and left as it is",
+              [refused("shorter", lambda f: (f / "done.txt").write_text(
+                  "ok-a\nok-c\n")),
+               refused("gone", lambda f: (f / "packages.csv").unlink()),
+               refused("unread", lambda f: (f / "written.json").write_text(
+                   "not lengths"))],
+              [("done.txt is shorter than the run left it (10 bytes, 15 "
+                "written down)", True),
+               ("packages.csv is gone, and the run left it there", True),
+               ("written.json cannot be read", True)])
+        older = tmp / "no-lengths"
+        command(older)
+        (older / "written.json").unlink()
+        with (older / "changes.csv").open("a") as f:
+            f.write("ok-d,4,1.0")
+        before = kept(older)
+        stop, printed = command(older)
+        check("a folder without the lengths, as a run before 26 Dec left "
+              "it: nothing is taken out, and it is carried on as before",
+              (stop, "taken out" in printed, kept(older) == before,
+               "3 already done, 0 to go" in printed),
+              (None, False, True, True))
+        stop, _ = command(older, 3, "--restart")
+        check("--restart begins again there, lengths and all",
+              (stop, kept(older) == whole,
+               (older / "written.json").exists()), (None, True, True))
+
+        mac = tmp / "mac-only"
+        ri.get_fixed_packages = lambda limit=None: [
+            {"name": "transformers", "rank": 1}][:limit]
+        sys.platform = "darwin"
+        os.environ.pop("BREAKRANK_NO_SKIP", None)
+        try:
+            stop, _ = command(mac, 1)
+        finally:
+            ri.get_fixed_packages = lambda limit=None: fixed[:limit]
+            sys.platform = "linux"
+        check("on a Mac, a run whose only package is the one left out "
+              "there: no child is started, and the lengths of what the "
+              "run wrote for it are written down all the same",
+              (stop, lines(mac / "done.txt"), lines(mac / "tries.log"),
+               json.loads((mac / "written.json").read_text())),
+              (None, ["transformers"], [],
+               {"done.txt": 13,
+                "failures.csv": (mac / "failures.csv").stat().st_size}))
+
+        # One run at a time.
+        out, run = start_run(tmp, "locked", "command",
+                             ["ok-a", "stuck-1", "stuck-2"])
+        wait_until(lambda: lines(out / "done.txt") == ["ok-a"]
+                   and len(lines(out / "pids.log")) == 3,
+                   "a run with two children that never end")
+        before = kept(out)
+        stops = [command(out)[0], command(out, 3, "--restart")[0]]
+        check("while a run is alive in a folder, a second one is refused "
+              "there, with --restart too, and changes nothing",
+              ([s.split(". ")[0] if s else s for s in stops],
+               kept(out) == before, (out / "run.lock").read_text()),
+              ([f"Another run is writing to {out} (process {run.pid})"] * 2,
+               True, f"process {run.pid}\n"))
+        run.send_signal(signal.SIGTERM)
+        end_of(run)
+        stop, printed = command(out, 1)
+        check("when the first has ended the folder is free again",
+              (stop, "1 already done, 0 to go" in printed), (None, True))
+
+        # The machine's folders.
+        sdists = (tmp / "elsewhere" / "sdists").resolve()
+        home = str(pathlib.Path.home())
+        check("a message is written without this machine's folders: the "
+              "unpack folder as data/sdists, the repository and the home "
+              "folder by what they are",
+              ri.local_free(f"no such file: '{sdists}/pkg/1.0/x.py', see "
+                            f"{ri.ROOT}/ml/db.py and {home}/.cache/y",
+                            sdists),
+              "no such file: 'data/sdists/pkg/1.0/x.py', see "
+              "<repository>/ml/db.py and ~/.cache/y")
+        inside = ri.ROOT / "data" / "sdists"
+        check("an unpack folder inside the repository is still "
+              "data/sdists: the longest folder is taken first; and "
+              "without one, only the other two are",
+              (ri.local_free(f"{inside}/pkg/x.py", inside),
+               ri.local_free(f"{inside}/pkg/x.py")),
+              ("data/sdists/pkg/x.py", "<repository>/data/sdists/pkg/x.py"))
+
+        releases = [{"version": v, "url": f"local:{v}",
+                     "uploaded": f"2026-12-0{i + 1}T00:00:00"}
+                    for i, v in enumerate(("1.0", "2.0", "3.0", "4.0", "5.0"))]
+
+        def unpack(url, dest):
+            raise RuntimeError(f"cannot unpack {pathlib.Path(dest)}")
+
+        alarms, told = [], []
+        real_two = (ri.list_releases_with_meta, ri.download_and_extract,
+                    ri.signal.alarm)
+        ri.list_releases_with_meta = lambda name, last_n: (
+            releases[:last_n], {"github_repo": None}, [])
+        ri.download_and_extract = unpack
+        ri.signal.alarm = alarms.append
+        try:
+            fails = ri.process_package("tiny", 7, 2, 50, sdists)[1]
+            ri.list_releases_with_meta = lambda name, last_n: (
+                releases, {"github_repo": None}, [])
+            ri.process_package("tiny", 7, 2, 50, sdists, None, told.append)
+        finally:
+            (ri.list_releases_with_meta, ri.download_and_extract,
+             ri.signal.alarm) = real_two
+        check("a download that fails with the unpack folder in its "
+              "message: the failure row names data/sdists",
+              sorted(f["message"] for f in fails),
+              ["cannot unpack data/sdists/tiny/1.0",
+               "cannot unpack data/sdists/tiny/2.0"])
+
+        # A long chain.
+        check("the limit is for one window of releases: up to 6 with "
+              "windows of 6 one limit, 7 two, 136 twenty-three",
+              [ri.limit_for(1800, n, 6) for n in (0, 2, 6, 7, 12, 13, 136)],
+              [1800, 1800, 1800, 3600, 3600, 5400, 41400])
+        check("the package's alarm is set at its start, set again once a "
+              "chain longer than one window is known (5 releases, windows "
+              "of 2: three limits), and the run is told; a chain of one "
+              "window is left at the first limit and nothing is told",
+              (alarms, told), ([50, 0, 50, 150, 0], [150]))
+
+        ri.GRACE_S = 1
+        slow = [{"name": n, "rank": i + 1} for i, n in enumerate(
+            ["slow-told", "slow-untold", "slow-past", "boom-path"])]
+        files = ri.RunFiles(tmp / "slow")
+        began = time.time()
+        counts, _ = quiet(ri.run, slow, files, workers=4, timeout_s=1,
+                          worker=STAND_IN)
+        took = time.time() - began
+        said = {r["package"]: (r["stage"], r["message"])
+                for r in table(files.failures)}
+        check("a child that told the run of a longer limit is not killed "
+              "at the first one and gives its row; one that told nothing "
+              "is; one that runs past the longer limit is killed at that "
+              "one; each failure names the limit that held",
+              (column(files.changes, "package"), counts["timeout"],
+               said["slow-untold"], said["slow-past"], took < 7.5),
+              (["slow-told"], ["slow-untold", "slow-past"],
+               ("timeout", "exceeded 1s"), ("timeout", "exceeded 2s"), True))
+        check("and a child that broke with this machine's folders in its "
+              "last line: the failure row names neither",
+              said["boom-path"],
+              ("pipeline", "FileNotFoundError: data/sdists/boom-path/x.py "
+                           "under <repository>"))
+    finally:
+        (ri.get_fixed_packages, ri.WORKER, sys.platform, ri.GRACE_S) = real
+
+
 def driver(mode, out, names):
     """
     What cases 6 and 7 start, in a process of its own: a run of these
@@ -1382,9 +1708,19 @@ def driver(mode, out, names):
       nohup       SIGHUP is being ignored when the run begins
       error       the run fails itself when it marks its first package done
       command     the run is started by the command, main()
+      kill-mark   the command, one package at a time, killed outright
+                  when it has written the rows of its second package
+                  and is about to write its name
+      kill-noted  the same, killed when it has written the name and is
+                  about to write down how long the files are
       one-child   no run: one child, waited for in the main thread
       real-child  no run: one child with the real child's text, in the
                   pretend repository beside `out`
+      real-long   the same with windows of 2 releases and a limit of 4
+                  seconds, and a run that waits one second past a limit
+                  before it kills
+      real-short  the same with a window of 6 releases and that limit,
+                  and a run that leaves the child time to say so itself
     Three files are written for the cases to read, because some of them
     take the run's output away: handed.log, a package's name each time
     it is handed to the pool; started.log, its name each time a child
@@ -1421,12 +1757,15 @@ def driver(mode, out, names):
     if mode == "one-child":
         ri.run_child(packages[0], 6, 50, files.sdists, files.out, STAND_IN)
         return
-    if mode == "real-child":
+    if mode in ("real-child", "real-long", "real-short"):
         # As with a relative --out: the folder for the source is named
         # from the working directory, which the child then leaves.
         os.chdir(out)
         ri.ROOT = out.parent / "pretend"
-        status, payload = ri.run_child(packages[0], 6, 50,
+        window, limit, ri.GRACE_S = {
+            "real-child": (6, 50, ri.GRACE_S), "real-long": (2, 4, 1),
+            "real-short": (6, 4, 20)}[mode]
+        status, payload = ri.run_child(packages[0], window, limit,
                                        pathlib.Path("sdists"), out, ri.WORKER)
         rows = payload.get("rows", [])
         print(json.dumps({
@@ -1437,11 +1776,30 @@ def driver(mode, out, names):
                               for r in payload.get("rels", [])],
             "lists": payload.get("sigs", "no such key")}))
         return
-    if mode == "command":
+    if mode in ("kill-mark", "kill-noted"):
+        real_mark, real_note = ri.mark_done, ri.note_written
+        second = packages[1]["name"]
+
+        def die():
+            os.kill(os.getpid(), signal.SIGKILL)
+
+        def mark(done, package):
+            if package == second and mode == "kill-mark":
+                die()
+            real_mark(done, package)
+
+        def note(run_files):
+            if mode == "kill-noted" and second in ri.load_done(run_files.done):
+                die()
+            real_note(run_files)
+
+        ri.mark_done, ri.note_written = mark, note
+    if mode in ("command", "kill-mark", "kill-noted"):
         ri.get_fixed_packages = lambda limit=None: packages[:limit]
         ri.WORKER = STAND_IN
         sys.argv = ["run_ingest.py", "--packages", str(len(packages)),
-                    "--workers", "2", "--out", str(out)]
+                    "--workers", "2" if mode == "command" else "1",
+                    "--out", str(out)]
         ri.main()
         return
     if mode == "nohup":
@@ -1480,6 +1838,7 @@ def main():
             case_row(tmp)
             case_stopped(tmp)
             case_real_child(tmp)
+            case_leftovers(tmp)
         finally:
             runs, children = clean_up(tmp)
             if runs or children:

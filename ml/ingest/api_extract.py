@@ -253,6 +253,43 @@ def load_api(package_name: str, search_path) -> griffe.Module:
                        allow_inspection=False)
 
 
+def load_order(found) -> list:
+    """
+    The order one package's files are read in: the same on every disk.
+
+    `found` is what griffe's finder lists for a package, one item a
+    file: (the parts of the module's name below the package, the file).
+    Returned: level by level, and on each level the modules by name and
+    after them the stub files (.pyi) by name.
+
+    GRIFFE READS THE FILES IN THE ORDER THE DISK LISTS THEM, AND WHAT IT
+    FINDS DEPENDS ON THAT ORDER. Its finder walks the folder with
+    os.walk and sorts by depth only, and a disk lists a folder as it
+    likes: by a hash of the names, by when the files were made, by name.
+    So the same pair of releases gave different rows on different
+    machines. rapidfuzz 3.11.0 -> 3.12.1, where nothing was removed:
+    0, 8, 14 or 64 rows saying a function was removed, by the order
+    alone; the dataset holds 8 (NOTES §44).
+
+    Two things make the order matter. A change is reported once, under
+    the first name griffe reaches the object by, so a re-exported
+    object's row lands on whichever module was read first. And a stub
+    file is joined to the module of the same name at the moment the
+    second of the two is read: what the module imports from a module
+    not read yet cannot be followed then, the joining stops half way,
+    and the stub is left standing in the module's place, without the
+    functions that have overloads. That is rapidfuzz's 64 rows.
+
+    So every module of a level is read before any stub file of it: when
+    a stub is joined, what its module imports from its neighbours is
+    there. Within that, by name, because some order has to be the one,
+    and this one can be said in a word.
+    """
+    return sorted(found, key=lambda item: (
+        len(item[0]), pathlib.Path(item[1]).suffix == ".pyi", item[0],
+        str(item[1])))
+
+
 def load_all_modules(search_path, modules: list[str]) -> griffe.ModulesCollection:
     """
     Load every top-level module of one distribution into ONE collection.
@@ -303,6 +340,11 @@ def load_all_modules(search_path, modules: list[str]) -> griffe.ModulesCollectio
     # ---------------------------------------------------------------
     loader = griffe.GriffeLoader(search_paths=[str(search_path)],
                                  allow_inspection=False)
+    # ONE ORDER ON EVERY DISK (load_order). The loader asks its finder
+    # for a package's files; the finder's answer is put in order before
+    # the loader has it.
+    listed = loader.finder.submodules
+    loader.finder.submodules = lambda module: load_order(listed(module))
     for module in modules:
         try:
             loader.load(module)
@@ -533,9 +575,40 @@ def diff_versions(package_name: str, old_path, new_path,
     return diff_collections(package_name, old_col, new_col, modules)
 
 
+def drop_griffe_caches() -> None:
+    """
+    Empty every cache griffe keeps for the life of the process.
+
+    A VERSION THAT IS DROPPED HAS TO BE LET GO OF. griffe 2.3.0
+    remembers, for every class it was ever asked about, what its
+    dataclasses extension worked out for it (functools.cache on
+    _dataclass_parameters). The class is the key, so it is never freed,
+    and a class holds its module, the module its package, the package
+    the whole loaded version. A package with one dataclass in it
+    therefore kept every version of a chain in memory to the end. Over
+    six versions nobody saw it. A run that starts from the published
+    data makes a chain of every release since: 136 versions of litellm
+    at some 130 MB each, and the process was killed at 4.7 GB after
+    forty of them (NOTES §44).
+
+    Not by the function's name, which is griffe's own and private: by
+    looking, in every griffe module that is loaded, for anything that
+    can be cleared. A cache only saves work, so clearing one changes no
+    row; what it held for the version still in use is worked out again
+    when asked for.
+    """
+    for name, module in list(sys.modules.items()):
+        if name == "griffe" or name.startswith("griffe."):
+            for value in list(vars(module).values()):
+                clear = getattr(value, "cache_clear", None)
+                if callable(clear):
+                    clear()
+
+
 def diff_series(package_name: str, versions: list[tuple[str, object]],
                 modules: list[str] | None = None,
-                signatures: dict | None = None):
+                signatures: dict | None = None,
+                module_history: dict | None = None):
     """
     Diff a whole chain of versions, loading each one EXACTLY ONCE.
 
@@ -546,6 +619,13 @@ def diff_series(package_name: str, versions: list[tuple[str, object]],
     are diffed: {(version_from, version_to): [the parameter lists of the
     functions that pair's PARAMETER_* rows are on]}. The caller owns it,
     as it owns nothing else here, so what is yielded stays as it was.
+
+    `module_history`, when the caller passes a dict, is the count of
+    breakages per module that this chain goes on from, and is added to
+    as the pairs are diffed. A caller that gives a long chain in pieces
+    (run_ingest, one window at a time) passes the same dict for each
+    piece of one unbroken run. Without it the count starts at nothing,
+    as it always did.
 
     Why this exists, measured rather than assumed. Profiling the pipeline:
     griffe is 96% of the runtime, downloads are 4%. And inside griffe,
@@ -606,7 +686,8 @@ def diff_series(package_name: str, versions: list[tuple[str, object]],
     # newest, so at pair k the counter holds pairs 0..k-1. Filling it from
     # the complete run and then reading it back per row would leak the
     # future into every row — the same class of error as a random split.
-    module_history: dict[str, int] = {}
+    if module_history is None:
+        module_history = {}
 
     prev_label, prev_path = versions[0]
     prev_col = load_all_modules(prev_path, modules)
@@ -627,6 +708,7 @@ def diff_series(package_name: str, versions: list[tuple[str, object]],
             rows = e
         yield prev_label, label, rows
         prev_label, prev_col = label, col   # the old side is dropped here
+        drop_griffe_caches()                # ... and only now let go of
 
 
 # The bare stem. It covers "deprecated", "deprecation", "deprecate" and
@@ -981,6 +1063,13 @@ def moved_to_of(b, old_names: dict, new_names: dict) -> str:
     and kubernetes_asyncio, and a module the first dropped is still in
     the second. That is not a move (NOTES §43.3).
 
+    Never a private path (is_private_symbol, the contract's rule, asked
+    of the path alone): a reader would be sent to pkg._internal.gone,
+    which the package does not mean anyone to import. That the package
+    exports the name somewhere makes the name public, not that path. A
+    private place counts as a place all the same: with a public one
+    beside it there are two.
+
     What is not in importable_names() can never be given one: a member
     of a class, since a method's name alone (create_time, __repr__) is
     shared by classes that have nothing to do with each other (§43.3); a
@@ -1001,6 +1090,8 @@ def moved_to_of(b, old_names: dict, new_names: dict) -> str:
         return ""
     now = new_names.get(key, [])
     if len(now) != 1 or now[0].split(".")[0] != path.split(".")[0]:
+        return ""
+    if is_private_symbol(now[0]):
         return ""
     return now[0]
 

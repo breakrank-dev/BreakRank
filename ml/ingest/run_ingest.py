@@ -8,6 +8,8 @@ does not fill, and records every failure with a reason instead of losing it.
     python ml/ingest/run_ingest.py --packages 50
     python ml/ingest/run_ingest.py --packages 500 --workers 3 --out data/catchup
     python ml/ingest/run_ingest.py --packages 300 --restart
+    python ml/ingest/run_ingest.py --packages 500 --catchup --workers 4
+    python ml/ingest/run_ingest.py --packages 500 --new-only --held latest.sqlite
 
 The packages are the first N of the list kept in the repository
 (ml/ingest/top_packages.txt), so every run works on the same packages
@@ -21,18 +23,32 @@ built from, is refused: a run never writes into the frozen dataset.
     releases.csv          one row per release CONSIDERED, with a status —
                           including the ones where nothing broke, which
                           changes.csv cannot express
-    packages.csv          one row per package: its rank and its repository
+    packages.csv          one row per package: its rank, its repository,
+                          and the releases that came out later under a
+                          lower version and are not picked up
     signatures.csv        one row per function with a changed parameter:
                           its parameter list before and after
     failures.csv          one row per thing that went wrong, with a reason
+    held_left.csv         --catchup only: one row per release the dataset
+                          holds that this run did not analyse again, with
+                          the reason
+    run.json              how the run was started
     done.txt              packages already processed — this is the resume file
+    written.json          how long each of these files was when the last
+                          finished package was whole in them
+    run.lock              held by the run that is writing to the folder
 
 Four design decisions are worth understanding, because they explain why
 a data pipeline looks like this:
 
 1. RESUMABLE. 300 packages is over an hour. Laptops sleep, wifi drops,
    Ctrl-C happens. Every finished package is appended to done.txt, and a
-   rerun skips those. You never redo an hour of work.
+   rerun skips those. You never redo an hour of work. A run that was
+   killed while it wrote a package's rows leaves them without the
+   package's line in done.txt, and the rerun would write them a second
+   time: so a rerun first takes out what was written after the last
+   finished package (cut_back). And one run at a time writes to a
+   folder: a second one is refused while the first is alive (run.lock).
 
 2. CLEANS UP. Six packages cost 210 MB of extracted source. Three hundred
    would be several GB. Each package's source is deleted the moment its
@@ -59,12 +75,61 @@ a data pipeline looks like this:
 4. LOGS FAILURES AS DATA. Not printed and forgotten — written to a CSV with
    a stage and an error type, so you can group them and find the single fix
    that recovers the most packages. That table is week 2's real work.
+
+STARTING FROM THE PUBLISHED DATA (NOTES §44). Without --catchup or
+--new-only a run takes the last --versions releases of each package as
+they are today, and knows nothing of what was analysed before. The two
+options start from a data file instead (--held; by default the one in
+the repository), so that what a run adds joins what is held:
+
+  --catchup    a package the file holds: its held releases are analysed
+               again, as one chain in version order, and every release
+               after the newest of them follows. A package it does not
+               hold: the last --versions releases that were there on the
+               file's last day, and every release after them.
+  --new-only   a package the file holds: its newest held release is the
+               baseline and only the releases after it are analysed. A
+               package it does not hold: as with --catchup.
+
+A HELD RELEASE GETS A ROW IN releases.csv ONLY WHEN THIS RUN HAS A
+RESULT FOR IT. A load writes what releases.csv says, so a release that
+could not be had or compared this time (gone from PyPI, a download that
+failed, the release before it missing) gets no row, and the table goes
+on saying what it said. With --catchup each such release is a row in
+held_left.csv instead, with the reason, and scripts/check_run.py
+decides from the two files whether the run may be loaded. With
+--new-only a held release is never analysed again and never gets a row.
+
+A NEW RELEASE WHOSE FILE COULD NOT BE FETCHED GETS NO ROW EITHER, and
+nor does any release after it: they wait for the next run, which starts
+from the same place and tries again. Written as analysis_failed, the
+release would be one the dataset holds from then on, never tried again,
+and the release after it would be compared with nothing. A file that
+came and cannot be used is analysis_failed, as in any run: the same file
+gives the same result tomorrow.
+
+A release named on the reviewed list (ml/ingest/accepted_releases.txt)
+that the data file holds with a verdict is not analysed again by
+--catchup either: what is held for it stays. It is read as the release
+the next one is compared with, and it is in held_left.csv with the
+reason `reviewed` (NOTES §44.11).
+
+A chain longer than --versions is worked through one window of
+--versions releases at a time, so that no more than a window and one
+release are unpacked at once (NOTES §44.8).
+
+Both need the griffe and the Python the data file was made with
+(PINNED_GRIFFE, PINNED_PYTHON): another griffe words some rows another
+way, and a held row would change.
 """
 
 import argparse
 import concurrent.futures as cf
+import fcntl
 import hashlib
+import importlib.metadata
 import json
+import math
 import os
 import pathlib
 import re
@@ -83,9 +148,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from ml.ingest.api_extract import diff_series, resolve_layout  # noqa: E402
-from ml.ingest.download import (download_and_extract,  # noqa: E402
-                                list_releases_with_meta)
-from ml.ingest.packages import get_fixed_packages        # noqa: E402
+from ml.ingest.download import (HELD_CHAIN, NotReached,  # noqa: E402
+                                download_and_extract, held_chain,
+                                list_releases_with_meta,
+                                plan_releases)
+from ml.ingest.packages import (get_accepted_releases,   # noqa: E402
+                                get_fixed_packages)
 
 # Where a run writes when no --out is given.
 DATA = pathlib.Path("data")
@@ -107,8 +175,17 @@ class RunFiles:
         self.failures = self.out / "failures.csv"
         self.packages = self.out / "packages.csv"
         self.signatures = self.out / "signatures.csv"
+        self.held_left = self.out / "held_left.csv"
+        self.info = self.out / "run.json"
         self.done = self.out / "done.txt"
+        self.written = self.out / "written.json"
+        self.lock = self.out / "run.lock"
         self.sdists = self.out / "sdists"
+
+    def appended(self) -> list[pathlib.Path]:
+        """The files a run appends to, package by package."""
+        return [self.changes, self.releases, self.failures, self.packages,
+                self.signatures, self.held_left, self.done]
 
 
 CHANGE_COLS = [
@@ -162,7 +239,11 @@ CHANGE_COLS = [
     "moved_to",
 ]
 # Maps one-to-one onto the API's `package` table.
-PACKAGE_COLS = ["package", "download_rank", "github_repo"]
+# not_picked_up (28 Dec 2026): the releases that came out since the
+# dataset's last day under a lower version than the newest one a run
+# takes, with a space between; empty in a run that starts from no
+# dataset. The loader does not read it.
+PACKAGE_COLS = ["package", "download_rank", "github_repo", "not_picked_up"]
 
 # One row per release we CONSIDERED, which is the file that did not exist
 # until 16 Sep and is the whole point of the API side's analysis_status.
@@ -194,6 +275,50 @@ FAILURE_COLS = ["package", "stage", "detail", "error_type", "message"]
 # one row here.
 SIGNATURE_COLS = ["package", "version_from", "version_to", "symbol",
                   "old_parameters", "new_parameters"]
+
+# One row per release the dataset holds that a --catchup run did not
+# analyse again. `held_status` is what the data file says of the release,
+# and stays what the table says: the release has no row in releases.csv.
+# `reason` is one of
+#   not_listed       PyPI does not list the version any more
+#   yanked           its source distribution is yanked now
+#   no_sdist         it has no source distribution any more
+#   download_failed  the download failed after its tries, or what came
+#                    could not be unpacked
+#   no_module        no importable module was found in the package
+#   griffe           the comparison with the release before it raised
+#   no_predecessor   the release before it could not be had, so the pair
+#                    the dataset has for it could not be run
+#   alone            no release beside it could be had
+#   list_releases    PyPI's list of the package's releases could not be read
+#   timeout, killed, pipeline, skipped
+#                    the package as a whole: it ran past its limit, its
+#                    process was killed twice, the pipeline itself
+#                    failed, or it is left out on this system
+#   reviewed         the release is on the reviewed list and held with a
+#                    verdict: it is not analysed again (process_package)
+# and `detail` is the error's text where there is one.
+HELD_LEFT_COLS = ["package", "version", "held_status", "reason", "detail"]
+
+# The reasons a reviewed release would be left for that say nothing
+# about PyPI: it is written down as `reviewed` in their place. One that
+# could not be had (download_failed, not_listed, yanked, no_sdist) keeps
+# that reason. (A comparison that raises is not among them: a reviewed
+# release's comparison is not looked at.)
+AS_REVIEWED = ("alone", "no_predecessor", "no_module")
+
+# The two held statuses that are verdicts: the release was compared with
+# the one before it.
+VERDICTS = ("analysed", "analysed_clean")
+
+# What the published data file was made with. A run that analyses held
+# releases again has to be made with the same, or rows the dataset holds
+# come out worded another way (old_value and new_value are source text
+# as this Python's ast writes it back, and griffe's messages changed
+# between its versions). requirements.txt pins the same griffe;
+# scripts/test_ingest_held.py checks that the two agree.
+PINNED_GRIFFE = "2.3.0"
+PINNED_PYTHON = (3, 12)
 
 # Concurrent sdist downloads inside ONE package's worker. See stage 2.
 DOWNLOAD_THREADS = 4
@@ -247,6 +372,18 @@ def append_rows(path: pathlib.Path, rows: list[dict], columns: list[str]) -> Non
     df.to_csv(path, mode="a", header=not path.exists(), index=False)
 
 
+def not_picked_up(path: pathlib.Path) -> dict[str, list[str]]:
+    """The releases a run named as not picked up, by package: the
+    column of packages.csv. {} for a file without one."""
+    if not path.exists():
+        return {}
+    frame = pd.read_csv(path, dtype=str, keep_default_na=False)
+    if "not_picked_up" not in frame.columns:
+        return {}
+    return {p: v.split() for p, v in sorted(
+        zip(frame["package"], frame["not_picked_up"])) if v}
+
+
 def load_done(done: pathlib.Path) -> set[str]:
     if not done.exists():
         return set()
@@ -257,6 +394,127 @@ def mark_done(done: pathlib.Path, package: str) -> None:
     done.parent.mkdir(parents=True, exist_ok=True)
     with done.open("a") as f:
         f.write(package + "\n")
+
+
+def note_written(files: RunFiles) -> None:
+    """Write down how long each of the run's files is, now that every
+    package named in done.txt is whole in them. One small file, put in
+    place whole, so it is never half of an old state and half of a new
+    one."""
+    sizes = {p.name: p.stat().st_size for p in files.appended()
+             if p.exists()}
+    tmp = files.written.with_name(files.written.name + ".tmp")
+    tmp.write_text(json.dumps(sizes) + "\n", encoding="utf-8")
+    os.replace(tmp, files.written)
+
+
+def cut_back(files: RunFiles) -> dict[str, int]:
+    """
+    Take out of the run's files what was written after the last package
+    that is whole in them. Returns {file name: bytes taken out}.
+
+    WHAT A HARD KILL LEAVES. A package's rows are appended to the run's
+    files and then its name to done.txt. A run that is killed outright
+    in between (signal 9, the power) leaves the rows without the name:
+    the rerun does the package again and its rows are in the files
+    twice. Killed in the middle of a row, it leaves half a line, and the
+    next row written is joined to it. The files alone do not say where
+    the last whole package ends. So after every package the run writes
+    down how long each file is (note_written), done.txt among them, and
+    a rerun cuts each file back to that length before it reads done.txt.
+    Whatever was written later goes: at most one package's rows, and
+    its name if the kill came after the name and before the lengths.
+    That package is then simply not done.
+
+    A file that was not there at the last finished package is removed,
+    not emptied: its header comes with its first row.
+
+    A folder with no written.json is left as it is: a run from before
+    26 Dec 2026, or one that finished no package. A file that is
+    SHORTER than written down was changed by something else, a line
+    taken out of done.txt by hand for one, and the rows that belong to
+    it are still in the other files. That is refused (ValueError).
+    """
+    if not files.written.exists():
+        return {}
+    try:
+        sizes = json.loads(files.written.read_text(encoding="utf-8"))
+        sizes = {str(name): int(size) for name, size in sizes.items()}
+    except (ValueError, AttributeError, TypeError):
+        raise ValueError(f"{files.written} cannot be read") from None
+    have = {p: p.stat().st_size for p in files.appended() if p.exists()}
+    for p, size in have.items():
+        if size < sizes.get(p.name, 0):
+            raise ValueError(
+                f"{p} is shorter than the run left it ({size:,} bytes, "
+                f"{sizes[p.name]:,} written down)")
+    for name in sizes:
+        if not (files.out / name).exists():
+            raise ValueError(f"{files.out / name} is gone, and the run "
+                             "left it there")
+    cut = {}
+    for p, size in have.items():
+        whole = sizes.get(p.name, 0)
+        if size == whole:
+            continue
+        if whole:
+            with p.open("r+b") as f:
+                f.truncate(whole)
+        else:
+            p.unlink()
+        cut[p.name] = size - whole
+    return cut
+
+
+def lock_folder(files: RunFiles):
+    """
+    Take the folder for this run. Returns (the open lock file, "") or
+    (None, what the file says of the run that has it).
+
+    ONE RUN AT A TIME IN A FOLDER. Two runs appending to the same files
+    write their rows into each other's, and each skips what the other
+    has marked done while its rows are half written. The lock is on a
+    file in the folder and is held for as long as that file is open:
+    the life of the process. It needs no clearing up: a run that is
+    killed lets go of it with its last breath, and the file that stays
+    behind says nothing by being there.
+    """
+    files.out.mkdir(parents=True, exist_ok=True)
+    f = open(files.lock, "a+", encoding="utf-8")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.seek(0)
+        holder = f.read().strip()
+        f.close()
+        return None, holder or "another process"
+    f.seek(0)
+    f.truncate()
+    f.write(f"process {os.getpid()}\n")
+    f.flush()
+    return f, ""
+
+
+def local_free(text: str, sdists: pathlib.Path | None = None) -> str:
+    """
+    `text` without this machine's folders: the folder the source was
+    unpacked into is written data/sdists, as in a row's explanation
+    (canonical_location), the repository's folder <repository>, and the
+    home folder ~.
+
+    A failure's message is data: failures.csv is read, compared between
+    runs, and leaves the machine with the run's other files. The same
+    failure has to give the same row wherever the run was made, and a
+    row is no place for the name of somebody's home folder.
+    """
+    swaps = [(str(ROOT), "<repository>"), (str(pathlib.Path.home()), "~")]
+    if sdists is not None:
+        swaps.insert(0, (str(sdists), CANONICAL_SDISTS))
+    # The longest folder first: one of them can lie inside another.
+    for folder, name in sorted(swaps, key=lambda x: -len(x[0])):
+        if len(folder) > 1:
+            text = text.replace(folder, name)
+    return text
 
 
 def published_hashes(bundle: pathlib.Path | None = None) -> dict[str, str] | None:
@@ -326,6 +584,168 @@ def short(e: Exception, limit: int = 200) -> str:
     return " ".join(str(e).split())[:limit]
 
 
+def left_row(package: str, version: str, held_status: str, reason: str,
+             detail: str = "") -> dict:
+    return {"package": package, "version": version,
+            "held_status": held_status, "reason": reason, "detail": detail}
+
+
+def unpinned(griffe: str | None = None,
+             python: tuple[int, int] | None = None) -> str | None:
+    """
+    Why this interpreter must not start from the published data, or None
+    when it may. The two arguments are for a test; left out, they are
+    what is installed and what runs.
+    """
+    if griffe is None:
+        try:
+            griffe = importlib.metadata.version("griffe")
+        except importlib.metadata.PackageNotFoundError:
+            griffe = "not installed"
+    if python is None:
+        python = tuple(sys.version_info[:2])
+    wrong = []
+    if griffe != PINNED_GRIFFE:
+        wrong.append(f"griffe is {griffe}, and has to be {PINNED_GRIFFE} "
+                     f"(pip install griffe=={PINNED_GRIFFE})")
+    if tuple(python) != PINNED_PYTHON:
+        wrong.append("Python is " + ".".join(str(n) for n in python)
+                     + ", and has to be "
+                     + ".".join(str(n) for n in PINNED_PYTHON))
+    return "; ".join(wrong) or None
+
+
+def read_held(path: pathlib.Path) -> dict:
+    """
+    What a data file holds, for a run that starts from it:
+
+        {"path": the file, "sha256": of its bytes,
+         "as_of": the newest release date in it, YYYY-MM-DD,
+         "statuses": {package: {version: status}}}
+
+    Raises ValueError, with a sentence, when the file is not there, is
+    not such a file, or holds no dated release.
+    """
+    path = pathlib.Path(path)
+    if not path.is_file():
+        raise ValueError(f"{path} is not there")
+    uri = path.resolve().as_uri() + "?mode=ro"
+    try:
+        con = sqlite3.connect(uri, uri=True)
+        try:
+            rows = con.execute("SELECT package, version, analysis_status, "
+                               "released_at FROM release").fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        raise ValueError(f"{path} could not be read as a data file "
+                         f"({short(e)})") from None
+    statuses: dict[str, dict[str, str]] = {}
+    for package, version, status, _ in rows:
+        statuses.setdefault(package, {})[version] = status
+    as_of = max((str(day)[:10] for _, _, _, day in rows if day), default="")
+    if not as_of:
+        raise ValueError(f"{path} holds no release with a date")
+    return {"path": str(path),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "as_of": as_of, "statuses": statuses}
+
+
+def reviewed_by_package(accepted, statuses: dict | None = None) -> dict:
+    """
+    The reviewed list (ml/ingest/accepted_releases.txt, as
+    get_accepted_releases reads it) by package: {package: [versions]},
+    the versions sorted as text.
+
+    With `statuses` (what read_held gives), only the releases the
+    dataset holds with a verdict. Those are the lines a run reads: such
+    a release is not analysed again (process_package). For any other
+    release the list is read by the checks after the run and by the
+    load, not by the run.
+    """
+    out: dict[str, list[str]] = {}
+    for package, version in sorted(accepted):
+        if (statuses is None
+                or statuses.get(package, {}).get(version) in VERDICTS):
+            out.setdefault(package, []).append(version)
+    return out
+
+
+def reviewed_lines(held: dict) -> list[str]:
+    """The lines of the reviewed list this run reads, as run.json has
+    them: "package version", sorted."""
+    return sorted(f"{package} {version}"
+                  for package, versions in held.get("reviewed", {}).items()
+                  for version in versions)
+
+
+def run_info(held: dict, packages: int, versions: int) -> dict:
+    """What run.json says of a run that starts from the published data."""
+    return {"mode": "new_only" if held["new_only"] else "catchup",
+            "held": pathlib.Path(held["path"]).name,
+            "held_sha256": held["sha256"], "as_of": held["as_of"],
+            "packages": packages, "versions": versions,
+            "griffe": importlib.metadata.version("griffe"),
+            "python": ".".join(str(n) for n in sys.version_info[:3]),
+            "reviewed": reviewed_lines(held)}
+
+
+def begun_otherwise(files: RunFiles, held: dict | None) -> str | None:
+    """
+    Why the run begun in this folder cannot be carried on as it is
+    started now, or None when it can (or none was begun).
+
+    A RUN IS FINISHED THE WAY IT WAS BEGUN. Packages that are done are
+    not done again, so a folder begun without the published data and
+    carried on with --catchup would hold, side by side, packages whose
+    held releases were left alone and packages whose held releases were
+    analysed again, and nothing in its files would say which. The same
+    for a folder begun from one data file and carried on from another.
+    run.json is written only by a run that starts from the published
+    data; a folder with finished packages and no run.json was begun
+    without it.
+
+    The same for the reviewed list: a release named there that the
+    dataset holds with a verdict is not analysed again, so a folder
+    begun before a line was added and carried on after it would hold
+    packages done under both lists.
+    """
+    if not files.done.exists():
+        return None
+    try:
+        before = json.loads(files.info.read_text(encoding="utf-8"))
+        begun = (before.get("mode", ""), before.get("held_sha256", ""))
+        lines = before.get("reviewed", [])
+    except (OSError, ValueError):
+        begun, lines = ("", ""), []
+    now = ("", "") if held is None else (
+        "new_only" if held["new_only"] else "catchup", held["sha256"])
+    if begun == now:
+        if held is not None and lines != reviewed_lines(held):
+            return (f"the reviewed list (ml/ingest/accepted_releases.txt) "
+                    f"has changed since the run in {files.out} was begun "
+                    f"(lines a run reads: {len(lines)} then, "
+                    f"{len(reviewed_lines(held))} now)")
+        return None
+    said = {"": "without --catchup or --new-only", "catchup": "with --catchup",
+            "new_only": "with --new-only"}
+    if begun[0] != now[0]:
+        return (f"the run in {files.out} was begun "
+                f"{said.get(begun[0], begun[0])}, and this one is started "
+                f"{said[now[0]]}")
+    return (f"the run in {files.out} was begun from another data file "
+            f"(sha256 {begun[1][:12]}, now {now[1][:12]})")
+
+
+def held_for(held: dict | None, package: str) -> dict | None:
+    """What process_package is given for one package: its own releases only."""
+    if held is None:
+        return None
+    return {"statuses": held["statuses"].get(package, {}),
+            "as_of": held["as_of"], "new_only": held["new_only"],
+            "reviewed": list(held.get("reviewed", {}).get(package, []))}
+
+
 # griffe starts every explanation with the file it found the change in,
 # and that path starts with the folder the source was unpacked into:
 #   data/sdists/requests/2.34.0/.../adapters.py:193: HTTPAdapter.max_retries: ...
@@ -392,13 +812,14 @@ def _alarm(_sig, _frame):
 
 def process_package(
         name: str, rank: int, n_versions: int, timeout_s: int,
-        sdists: pathlib.Path,
-) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict]]:
+        sdists: pathlib.Path, held: dict | None = None, longer=None,
+) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict],
+           list[dict]]:
     """
     Diff every consecutive version pair of one package.
 
-    Returns (rows, failures, package metadata, releases, signatures) and
-    writes no
+    Returns (rows, failures, package metadata, releases, signatures,
+    held releases left as they are) and writes no
     output file. The caller does all the file I/O, which is what lets
     several of these run in parallel processes without two workers
     appending to the same CSV at the same time. The downloaded source goes
@@ -459,6 +880,21 @@ def process_package(
     missing data is honest, a biased subset that looks like coverage is not.
     The failure row records it, so the loss is visible in failures.csv
     rather than invisible in changes.csv.
+
+    `held` (see held_for) makes the run start from the published data:
+    the releases are chosen by download.plan_releases, and a release the
+    dataset holds gets a row among the releases only when there is a
+    result for it. The sixth list is the held releases without one.
+    Without `held` it is empty.
+
+    THE LIMIT IS FOR A WINDOW OF `n_versions` RELEASES, which is all a
+    run without the dataset ever takes. A run that starts from it takes
+    a chain of every release since: 136 of litellm on 26 Dec 2026, at
+    some 16 seconds each. So once the releases are known, a chain longer
+    than one window is given as many limits as it has windows (limit_for)
+    and the alarm is set again from that moment. `longer`, when given,
+    is called with the new number of seconds: the child tells the run
+    that started it, which would otherwise kill it at the first limit.
     """
     unpacked = pathlib.Path(sdists).resolve()
     own = unpacked / name
@@ -468,32 +904,97 @@ def process_package(
     signal.alarm(timeout_s)
     try:
         os.chdir(own)
-        return _process_package(name, rank, n_versions, unpacked)
+        return _process_package(name, rank, n_versions, unpacked, held,
+                                timeout_s, longer)
     finally:
         signal.alarm(0)
         os.chdir(before)
         shutil.rmtree(own, ignore_errors=True)
 
 
+def limit_for(timeout_s: int, n_releases: int, n_versions: int) -> int:
+    """The seconds a package may take: `timeout_s` for every window of
+    `n_versions` releases its chain holds, a begun window counting as a
+    whole one."""
+    return timeout_s * max(1, math.ceil(n_releases / max(1, n_versions)))
+
+
 def _process_package(
         name: str, rank: int, n_versions: int, sdists: pathlib.Path,
-) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict]]:
+        held: dict | None = None, timeout_s: int | None = None, longer=None,
+) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict],
+           list[dict]]:
     failures: list[dict] = []
     meta: list[dict] = []
     rels: list[dict] = []
     sigs: list[dict] = []
+    left: list[dict] = []
     base = sdists / name
     cwd = pathlib.Path.cwd()
+
+    # What the dataset holds of this package, when the run starts from it.
+    statuses = held["statuses"] if held else {}
+    catchup = held is not None and not held["new_only"]
+    # ON THE REVIEWED LIST AND HELD WITH A VERDICT: NOT ANALYSED AGAIN.
+    # Both sides looked at such a release and decided that what the
+    # dataset holds for it stays (NOTES §44: its rows come out another
+    # way now, because of the order an earlier machine read its files
+    # in, or because of earlier code). It is still downloaded and read,
+    # as the release the next one is compared with; its own comparison
+    # is not written, and it is left with the reason `reviewed`.
+    # (With --new-only no held release is ever the newer side of a pair,
+    # and the run is given no line of the list.)
+    reviewed = {v for v in ((held or {}).get("reviewed") or ())
+                if statuses.get(v) in VERDICTS}
+
+    def said(e) -> str:
+        """An error's text for a row: one line, without this machine's
+        folders."""
+        return short(local_free(str(e), sdists))
+
+    def kept(version: str) -> bool:
+        """Does the dataset hold this release in a chain?"""
+        return statuses.get(version) in HELD_CHAIN
+
+    def leave(version: str, reason: str, detail: str = "") -> None:
+        """A held release this run has no result for. It gets no row
+        among the releases, so a load leaves it as the table has it, and
+        with --catchup it is written down with the reason: the first
+        reason found, which is the cause. With --new-only nothing is
+        written down: a held release is not analysed again there."""
+        if catchup and all(x["version"] != version for x in left):
+            if version in reviewed and reason in AS_REVIEWED:
+                reason, detail = "reviewed", ""
+            left.append(left_row(name, version, statuses[version], reason,
+                                 detail))
+
+    def failed(r: dict, reason: str) -> None:
+        """A release of the chain that could not be analysed: a new one
+        is analysis_failed, a held one keeps what the dataset says."""
+        if kept(r["version"]):
+            leave(r["version"], reason)
+        else:
+            rels.append({"package": name, "version": r["version"],
+                         "released_at": (r.get("uploaded") or "")[:10],
+                         "status": "analysis_failed", "n_changes": "",
+                         "version_from": ""})
 
     # --- stage 1: what versions exist? -------------------------------------
     # One PyPI request gives both the release list and the package metadata
     # (github_repo). Fetching them separately would double the request count
     # for a field already in the response.
     try:
-        releases, info, skipped = list_releases_with_meta(
-            name, last_n=n_versions)
+        if held is None:
+            releases, info, skipped = list_releases_with_meta(
+                name, last_n=n_versions)
+            gone: list[dict] = []
+        else:
+            releases, info, skipped, gone = plan_releases(
+                name, statuses, held["as_of"], last_n=n_versions,
+                new_only=held["new_only"])
         meta = [{"package": name, "download_rank": rank,
-                 "github_repo": info.get("github_repo")}]
+                 "github_repo": info.get("github_repo"),
+                 "not_picked_up": " ".join(info.get("not_picked_up", []))}]
         # Recorded even when the package goes on to fail: "we saw this
         # release and did not analyse it, here is why" is exactly the
         # answer that was missing, and it is most valuable for packages
@@ -503,101 +1004,60 @@ def _process_package(
                 for s in skipped]
     except Exception as e:
         failures.append({"package": name, "stage": "list_releases", "detail": "",
-                         "error_type": type(e).__name__, "message": short(e)})
-        return [], failures, meta, rels, sigs
+                         "error_type": type(e).__name__, "message": said(e)})
+        for version in held_chain(statuses):
+            leave(version, "list_releases", said(e))
+        return [], failures, meta, rels, sigs, left
+
+    # A chain longer than one window: as many limits as it has windows,
+    # counted from here, and the run is told (process_package).
+    if timeout_s is not None:
+        limit = limit_for(timeout_s, len(releases), n_versions)
+        if limit > timeout_s:
+            signal.alarm(limit)
+            if longer is not None:
+                longer(limit)
+
+    # A held release that PyPI no longer has, as plan_releases found it.
+    # It stays in `releases` with no address, so the chain breaks there.
+    for g in gone:
+        leave(g["version"], g["reason"])
+        if not catchup:
+            # The baseline of a --new-only run. Nothing is compared with
+            # it, and the first release after it has no baseline.
+            failures.append({"package": name, "stage": "baseline",
+                             "detail": g["version"],
+                             "error_type": "HeldReleaseGone",
+                             "message": "the newest release the dataset "
+                                        "holds cannot be had from PyPI "
+                                        f"({g['reason']})"})
 
     if len(releases) < 2:
+        if any(kept(r["version"]) for r in releases):
+            # A package the dataset holds, with nothing after its one
+            # release in the chain (and with --new-only the usual case:
+            # nothing new). Nothing to compare, and nothing went wrong.
+            for r in releases:
+                leave(r["version"], "alone")
+            return [], failures, meta, rels, sigs, left
         failures.append({"package": name, "stage": "list_releases",
                          "detail": f"{len(releases)} sdist releases",
                          "error_type": "TooFewReleases",
                          "message": "needs at least 2 versions with a source distribution"})
-        return [], failures, meta, rels, sigs
+        return [], failures, meta, rels, sigs, left
 
-    # --- stage 2: download every version once, all at the same time --------
-    # Six versions used to download one after another, and a download is
-    # almost entirely waiting on PyPI — the CPU sits idle through all of it.
-    # Threads are right here even though the outer pool needs processes:
-    # the GIL is released during network I/O, so six waits overlap. griffe
-    # parsing later is the part that needs real cores.
-    #
-    # Kept deliberately small. Twelve worker processes each opening six
-    # connections is 72 at once, and the Day-3 usage scan showed a burst of
-    # failures late in a 1,500-package run that looked a lot like PyPI
-    # throttling. Four is a speedup; seventy-two is a rate limit.
-    paths: dict[str, pathlib.Path] = {}
-    dl = cf.ThreadPoolExecutor(max_workers=DOWNLOAD_THREADS)
-    try:
-        futs = {dl.submit(download_and_extract, rel["url"], base / rel["version"]): rel
-                for rel in releases}
-        for fut in cf.as_completed(futs):
-            rel = futs[fut]
-            try:
-                p = fut.result()
-                if p is None:
-                    raise RuntimeError("could not work out the sdist layout")
-                paths[rel["version"]] = p
-            except Exception as e:
-                failures.append({"package": name, "stage": "download",
-                                 "detail": rel["version"],
-                                 "error_type": type(e).__name__, "message": short(e)})
-    finally:
-        # wait=False so a package timeout is not held up by in-flight
-        # downloads finishing on their own schedule.
-        dl.shutdown(wait=False, cancel_futures=True)
-
-    if not paths:
-        # Every download failed. Each version is analysis_failed — recorded
-        # so the package is not simply absent from releases.csv.
-        rels.extend({"package": name, "version": r["version"],
-                     "released_at": (r.get("uploaded") or "")[:10],
-                     "status": "analysis_failed", "n_changes": "",
-                     "version_from": ""}
-                    for r in releases)
-        return [], failures, meta, rels, sigs
-
-    # --- stage 3: what is this thing actually called when you import it? ---
-    # The PyPI name and the import name disagree for ~30% of packages
-    # (typing-extensions -> typing_extensions, pyyaml -> yaml). Resolve it
-    # once, from the newest version we managed to download.
-    newest = max(paths, key=lambda v: [r["version"] for r in releases].index(v))
-    _root, modules = resolve_layout(paths[newest], name)
-    if not modules:
-        failures.append({"package": name, "stage": "resolve_module",
-                         "detail": newest, "error_type": "NoPythonModule",
-                         "message": "no importable module in the sdist — "
-                                    "compiled-only or not a Python package"})
-        shutil.rmtree(base, ignore_errors=True)
-        rels.extend({"package": name, "version": r["version"],
-                     "released_at": (r.get("uploaded") or "")[:10],
-                     "status": "analysis_failed", "n_changes": "",
-                     "version_from": ""}
-                    for r in releases)
-        return [], failures, meta, rels, sigs
-    # --- stage 4: diff consecutive pairs -----------------------------------
-    # One pass down the version chain, parsing each version once instead of
-    # twice. Parsing is ~70% of the pipeline's total runtime (measured), so
-    # this is where the wall clock actually lives.
+    # --- stages 2 to 4, one window of releases at a time -------------------
+    # A RUN WITHOUT THE DATASET HAS ONE WINDOW, its --versions releases,
+    # and what follows is then what it always was: fetch them all, find
+    # the module, compare the pairs. A run that starts from the dataset
+    # has a chain of every release since, and a chain fetched whole does
+    # not fit a disk: litellm's 137 releases unpack to 156 MB each, 21 GB
+    # at once, and botocore's 74 to 12 GB (NOTES §44). So a chain is
+    # worked through window by window. Each window is fetched, compared
+    # and deleted before the next is fetched, and the last release of a
+    # window stays on disk as the one the next window's first release is
+    # compared with. On disk at any time: one window and one release.
     uploaded = {r["version"]: r["uploaded"] for r in releases}
-
-    # A version we failed to download BREAKS THE CHAIN. Simply dropping it
-    # would leave 2.1.0 sitting next to 2.1.2 and we would diff those as if
-    # they were neighbours — a pair that never existed, and a direct
-    # violation of the consecutive-pairs rule the whole project rests on
-    # (anything introduced in 2.1.1 would be misattributed to 2.1.2).
-    # So split the releases into unbroken runs and diff each run separately.
-    segments, current = [], []
-    for r in releases:
-        if r["version"] in paths:
-            current.append((r["version"], paths[r["version"]]))
-        else:
-            if len(current) >= 2:
-                segments.append(current)
-            current = []
-    if len(current) >= 2:
-        segments.append(current)
-
-    # modules=None so diff_series takes the union across the chain rather
-    # than only the newest version's names (see its docstring).
     rows: list[dict] = []
 
     def rel(version, status, n_changes="", version_from=""):
@@ -606,69 +1066,247 @@ def _process_package(
                      "status": status, "n_changes": n_changes,
                      "version_from": version_from})
 
-    # A version we could not download is analysis_failed, and it is the
-    # reason the chain was split above — recorded here so the gap in the
-    # chain has a stated cause rather than being inferred from a silence.
-    for r in releases:
-        if r["version"] not in paths:
-            rel(r["version"], "analysis_failed")
+    window = max(2, n_versions)
+    carry = None                # the last release of the window before,
+    carry_path = None           # when it was had, and where it is unpacked
+    paired = False              # whether it was compared there
+    no_file: dict = {}          # the failure row of the release before,
+                                # when its file could not be fetched
+    history: dict = {}          # breakages per module so far in this
+    history_end = None          # unbroken run, and the version it ends at
+    for at in range(0, len(releases), window):
+        chunk = releases[at:at + window]
+        last_window = at + window >= len(releases)
 
-    for segment in segments:
-        # THE OLDEST VERSION IN A SEGMENT HAS NO PREDECESSOR TO DIFF
-        # AGAINST. It is not clean — nothing was compared. Calling it
-        # analysed_clean would have the site say "safe to upgrade" about a
-        # release we never examined, which is the one failure mode this
-        # feature must not have. The API side added `no_baseline` for exactly
-        # this and was right to.
-        rel(segment[0][0], "no_baseline")
+        # --- stage 2: download the window's versions, all at the same time
+        # Six versions used to download one after another, and a download is
+        # almost entirely waiting on PyPI — the CPU sits idle through all of
+        # it. Threads are right here even though the outer pool needs
+        # processes: the GIL is released during network I/O, so six waits
+        # overlap. griffe parsing later is the part that needs real cores.
+        #
+        # Kept deliberately small. Twelve worker processes each opening six
+        # connections is 72 at once, and the Day-3 usage scan showed a burst
+        # of failures late in a 1,500-package run that looked a lot like PyPI
+        # throttling. Four is a speedup; seventy-two is a rate limit.
+        paths: dict[str, pathlib.Path] = {}
+        not_reached: dict[str, dict] = {}
+        dl = cf.ThreadPoolExecutor(max_workers=DOWNLOAD_THREADS)
+        try:
+            futs = {dl.submit(download_and_extract, r["url"],
+                              base / r["version"]): r
+                    for r in chunk if r["url"]}
+            for fut in cf.as_completed(futs):
+                r = futs[fut]
+                try:
+                    p = fut.result()
+                    if p is None:
+                        raise RuntimeError("could not work out the sdist layout")
+                    paths[r["version"]] = p
+                except Exception as e:
+                    failures.append({"package": name, "stage": "download",
+                                     "detail": r["version"],
+                                     "error_type": type(e).__name__,
+                                     "message": said(e)})
+                    if isinstance(e, NotReached):
+                        not_reached[r["version"]] = failures[-1]
+        finally:
+            # wait=False so a package timeout is not held up by in-flight
+            # downloads finishing on their own schedule.
+            dl.shutdown(wait=False, cancel_futures=True)
 
-        lists: dict = {}
-        for vf, vt, found in diff_series(name, segment, signatures=lists):
-            if isinstance(found, Exception):
-                failures.append({"package": name, "stage": "griffe",
-                                 "detail": f"{vf} -> {vt}",
-                                 "error_type": type(found).__name__,
-                                 "message": short(found)})
-                rel(vt, "analysis_failed")
+        # WHERE THE CHAIN STOPS FOR THIS RUN (NOTES §44.2). A new release
+        # whose file could not be fetched is not a failed one: the next
+        # run tries it again, if this one leaves no word of it. Nor may
+        # anything after it be written: the dataset would hold a later
+        # release then, and a run never looks below the newest one it
+        # holds. So the first new release that did not come, or whose
+        # predecessor in the chain did not, ends the chain here, and it
+        # and everything after it wait. Only in a run that starts from
+        # the dataset: that is the kind another one follows.
+        ends = False
+        for i, r in enumerate(chunk if held is not None else []):
+            before, no_file = no_file, not_reached.get(r["version"], {})
+            if not kept(r["version"]) and (no_file or before):
+                waiting = releases[at + i:]
+                (no_file or before)["message"] += (
+                    f"; {len(waiting)} new release(s) wait for the next run")
+                for w in chunk[i:]:
+                    paths.pop(w["version"], None)
+                chunk, last_window, ends = chunk[:i], True, True
+                break
+
+        # A version we could not download is analysis_failed, and it is the
+        # reason the chain is split below — recorded here so the gap in the
+        # chain has a stated cause rather than being inferred from a silence.
+        # When every download failed, that is each version of the window.
+        for r in chunk:
+            if r["version"] not in paths:
+                failed(r, "download_failed")
+
+        # --- stage 3: what is this thing actually called when you import it?
+        # The PyPI name and the import name disagree for ~30% of packages
+        # (typing-extensions -> typing_extensions, pyyaml -> yaml). Looked
+        # for in the newest version of the window we managed to download.
+        # Without one, nothing of the window can be compared.
+        if paths:
+            order = [r["version"] for r in chunk]
+            newest = max(paths, key=order.index)
+            _root, modules = resolve_layout(paths[newest], name)
+            if not modules:
+                failures.append({"package": name, "stage": "resolve_module",
+                                 "detail": newest,
+                                 "error_type": "NoPythonModule",
+                                 "message": "no importable module in the "
+                                            "sdist — compiled-only or not a "
+                                            "Python package"})
+                for r in chunk:
+                    if r["version"] in paths:
+                        failed(r, "no_module")
+                        shutil.rmtree(base / r["version"], ignore_errors=True)
+                paths = {}
+
+        # --- stage 4: diff consecutive pairs ------------------------------
+        # One pass down the version chain, parsing each version once instead
+        # of twice. Parsing is ~70% of the pipeline's total runtime
+        # (measured), so this is where the wall clock actually lives.
+        #
+        # A version we failed to download BREAKS THE CHAIN. Simply dropping
+        # it would leave 2.1.0 sitting next to 2.1.2 and we would diff those
+        # as if they were neighbours — a pair that never existed, and a
+        # direct violation of the consecutive-pairs rule the whole project
+        # rests on (anything introduced in 2.1.1 would be misattributed to
+        # 2.1.2). So split the releases into unbroken runs and diff each run
+        # separately. The release kept from the window before stands first.
+        have = dict(paths)
+        if carry is not None:
+            have[carry["version"]] = carry_path
+        segments, alone, current = [], [], []
+        for r in ([carry] if carry is not None else []) + chunk + [None]:
+            if r is not None and r["version"] in have:      # None closes
+                current.append((r["version"], have[r["version"]]))
                 continue
+            if len(current) >= 2:
+                segments.append(current)
+            elif current:
+                alone.append(current[0][0])
+            current = []
+        carried = carry["version"] if carry is not None else None
+        last = chunk[-1]["version"] if chunk else None
+        waits = last in paths and not last_window
 
-            for r in found:
-                r["package_rank"] = rank
-                r["version_from"] = vf
-                r["version_to"] = vt
-                r["released_at"] = uploaded[vt][:10]
-                r["explanation"] = canonical_location(r["explanation"],
-                                                      sdists, cwd)
-            rows.extend(found)
-            # The parameter lists of this pair's changed functions, as
-            # JSON text: a CSV cell holds one string.
-            sigs.extend(
-                {"package": name, "version_from": vf, "version_to": vt,
-                 "symbol": g["symbol"],
-                 "old_parameters": json.dumps(g["old_parameters"]),
-                 "new_parameters": json.dumps(g["new_parameters"])}
-                for g in lists.get((vf, vt), []))
-            # n_changes belongs to the PAIR (vf -> vt) and is filed under
-            # vt: "what breaks if you upgrade TO this". The pair's older
-            # side goes with it, also when nothing broke.
-            rel(vt, "analysed" if found else "analysed_clean", len(found),
-                vf)
+        # A release with none beside it is compared with nothing and has
+        # no row, as before. A held one is written down as left. Two of
+        # them are not judged here: the release kept from the window
+        # before, if it had its pair there, and this window's last
+        # release, which the next window may still give a neighbour.
+        for version in alone:
+            if (version == carried and paired) or (version == last and waits):
+                continue
+            if kept(version):
+                leave(version, "alone")
+
+        # modules=None so diff_series takes the union across the run rather
+        # than only the newest version's names (see its docstring).
+        for segment in segments:
+            # THE OLDEST VERSION IN A SEGMENT HAS NO PREDECESSOR TO DIFF
+            # AGAINST. It is not clean — nothing was compared. Calling it
+            # analysed_clean would have the site say "safe to upgrade" about
+            # a release we never examined, which is the one failure mode
+            # this feature must not have. The API side added `no_baseline`
+            # for exactly this and was right to.
+            #
+            # A HELD RELEASE THAT STARTS A SEGMENT. With --new-only it is
+            # the baseline and gets no row. With --catchup it gets none
+            # either when the dataset has a verdict for it: it starts the
+            # segment only because the release before it could not be had,
+            # and the pair behind its verdict was not run again. Held as
+            # anything else, nothing is compared with it now either, and
+            # no_baseline says so.
+            #
+            # The release kept from the window before starts nothing if
+            # it was compared there: its segment only goes on.
+            first = segment[0][0]
+            if first == carried and paired:
+                pass
+            elif kept(first) and (not catchup or statuses[first] in VERDICTS):
+                leave(first, "no_predecessor")
+            else:
+                rel(first, "no_baseline")
+            if history_end != first:
+                history = {}            # a new run: nothing happened before it
+
+            lists: dict = {}
+            for vf, vt, found in diff_series(name, segment, signatures=lists,
+                                             module_history=history):
+                if vt in reviewed:
+                    leave(vt, "reviewed")
+                    continue
+                if isinstance(found, Exception):
+                    failures.append({"package": name, "stage": "griffe",
+                                     "detail": f"{vf} -> {vt}",
+                                     "error_type": type(found).__name__,
+                                     "message": said(found)})
+                    if kept(vt):
+                        leave(vt, "griffe", said(found))
+                    else:
+                        rel(vt, "analysis_failed")
+                    continue
+
+                for r in found:
+                    r["package_rank"] = rank
+                    r["version_from"] = vf
+                    r["version_to"] = vt
+                    r["released_at"] = uploaded[vt][:10]
+                    r["explanation"] = canonical_location(r["explanation"],
+                                                          sdists, cwd)
+                rows.extend(found)
+                # The parameter lists of this pair's changed functions, as
+                # JSON text: a CSV cell holds one string.
+                sigs.extend(
+                    {"package": name, "version_from": vf, "version_to": vt,
+                     "symbol": g["symbol"],
+                     "old_parameters": json.dumps(g["old_parameters"]),
+                     "new_parameters": json.dumps(g["new_parameters"])}
+                    for g in lists.get((vf, vt), []))
+                # n_changes belongs to the PAIR (vf -> vt) and is filed
+                # under vt: "what breaks if you upgrade TO this". The pair's
+                # older side goes with it, also when nothing broke.
+                rel(vt, "analysed" if found else "analysed_clean",
+                    len(found), vf)
+            history_end = segment[-1][0]
+
+        # The window is done. Its source goes now, all but its last
+        # release when another window follows: that one is the release
+        # the next window's first is compared with.
+        for version in have:
+            if not (waits and version == last):
+                shutil.rmtree(base / version, ignore_errors=True)
+        if waits:
+            carry, carry_path = chunk[-1], paths[last]
+            paired = any(segment[-1][0] == last for segment in segments)
+        else:
+            carry, carry_path, paired = None, None, False
+        if ends:
+            break
 
     # --- stage 5: clean up -------------------------------------------------
     # Delete the source now, while we still know it is safe to. Skipping this
     # is how a 300-package run fills a laptop and dies at package 180.
     shutil.rmtree(base, ignore_errors=True)
 
-    return rows, failures, meta, rels, sigs
+    return rows, failures, meta, rels, sigs, left
 
 
 # ---------------------------------------------- one package, in its own process
 
-# What a child runs: process_package for ONE package, and the five result
+# What a child runs: process_package for ONE package, and the six result
 # lists written to a file as JSON. The parent reads that file. A child
-# never touches the run's CSVs.
+# never touches the run's CSVs. Its ninth argument, when it has one and
+# it is not empty, is a file with what the dataset holds of the package
+# (held_for), written by the parent for this child.
 WORKER = r'''
-import json, pathlib, sys
+import json, os, pathlib, sys
 # No import from the working directory: process_package moves it to
 # where downloaded source is unpacked.
 sys.path[:] = [sys.argv[1]] + [p for p in sys.path if p not in ("", ".")]
@@ -677,13 +1315,23 @@ name, rank = sys.argv[2], int(sys.argv[3])
 n_versions, timeout_s = int(sys.argv[4]), int(sys.argv[5])
 sdists, result = pathlib.Path(sys.argv[6]).resolve(), sys.argv[7]
 watch_parent(int(sys.argv[8]), sdists / name)
+held = None
+if len(sys.argv) > 9 and sys.argv[9]:
+    held = json.loads(pathlib.Path(sys.argv[9]).read_text(encoding="utf-8"))
+limit = [timeout_s]
+def longer(seconds):
+    # A long chain: the limit that now holds, for the run to read
+    # (run_child). Put in place whole, so it is never read half written.
+    limit[0] = seconds
+    pathlib.Path(result + ".limit.tmp").write_text(str(seconds))
+    os.replace(result + ".limit.tmp", result + ".limit")
 try:
-    rows, failures, meta, rels, sigs = process_package(
-        name, rank, n_versions, timeout_s, sdists)
+    rows, failures, meta, rels, sigs, left = process_package(
+        name, rank, n_versions, timeout_s, sdists, held, longer)
     payload = {"status": "ok", "rows": rows, "failures": failures,
-               "meta": meta, "rels": rels, "sigs": sigs}
+               "meta": meta, "rels": rels, "sigs": sigs, "left": left}
 except PackageTimeout:
-    payload = {"status": "timeout"}
+    payload = {"status": "timeout", "limit": limit[0]}
 with open(result, "w", encoding="utf-8") as f:
     json.dump(payload, f)
 '''
@@ -749,13 +1397,17 @@ def watch_parent(parent: int, leftover: pathlib.Path) -> None:
 
 def run_child(pkg: dict, n_versions: int, timeout_s: int,
               sdists: pathlib.Path, tmp: pathlib.Path,
-              worker: str = WORKER) -> tuple[str, dict]:
+              worker: str = WORKER, held: dict | None = None,
+              ) -> tuple[str, dict]:
     """
     Run one package in a process of its own. Returns (status, payload).
+    `held` is what the dataset holds of this package (held_for), for a
+    run that starts from it.
 
     status is one of
-        ok       payload holds rows, failures, meta and rels
-        timeout  the package ran past its limit
+        ok       payload holds rows, failures, meta, rels, sigs and left
+        timeout  the package ran past its limit; payload["limit"] is
+                 the limit that held, in seconds
         killed   the system killed the process; payload["signal"] is the
                  signal's number
         error    the process ended without a result; payload["message"]
@@ -778,20 +1430,46 @@ def run_child(pkg: dict, n_versions: int, timeout_s: int,
     name = pkg["name"]
     result = tmp / f"{name}.json"
     result.unlink(missing_ok=True)
+    # A name of its own, which no package's result can have: a result is
+    # <package>.json, and a package's name has no space in it.
+    given = tmp / f"{name} held.json"
+    if held is not None:
+        given.write_text(json.dumps(held), encoding="utf-8")
     cmd = [sys.executable, "-c", worker, str(ROOT), name, str(pkg["rank"]),
            str(n_versions), str(timeout_s), str(sdists), str(result),
-           str(os.getpid())]
+           str(os.getpid()), str(given) if held is not None else ""]
     p = subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, errors="replace")
     with _children_lock:
         _children.add(p)
+    started = time.time()
+    limit = timeout_s
+    longer = pathlib.Path(str(result) + ".limit")
+    longer.unlink(missing_ok=True)
     try:
         try:
-            printed, _ = p.communicate(timeout=timeout_s + GRACE_S)
-        except subprocess.TimeoutExpired:
-            kill_group(p)
-            p.communicate()
-            return "timeout", {}
+            while True:
+                left_s = started + limit + GRACE_S - time.time()
+                try:
+                    printed, _ = p.communicate(timeout=max(left_s, 0.1))
+                    break
+                except subprocess.TimeoutExpired:
+                    # Past the limit. A child with a long chain has given
+                    # itself a longer one and written it down (WORKER);
+                    # then that is the limit, counted from the start, a
+                    # little more than the child's own count. Otherwise,
+                    # or past that one too, the child is stuck where its
+                    # own alarm cannot reach it.
+                    try:
+                        told = int(longer.read_text())
+                    except (OSError, ValueError):
+                        told = 0
+                    if told > limit:
+                        limit = told
+                        continue
+                    kill_group(p)
+                    p.communicate()
+                    return "timeout", {"limit": limit}
         except BaseException:
             # An interrupt reached this thread while it waited. That is a
             # direct call from the main thread: in a run this is a pool
@@ -815,6 +1493,8 @@ def run_child(pkg: dict, n_versions: int, timeout_s: int,
         with _children_lock:
             _children.discard(p)
         result.unlink(missing_ok=True)
+        given.unlink(missing_ok=True)
+        longer.unlink(missing_ok=True)
         # A child that was killed never reached its own clean-up.
         shutil.rmtree(sdists / name, ignore_errors=True)
 
@@ -827,7 +1507,7 @@ def failure(name: str, stage: str, error_type: str, message: str,
 
 def run(packages: list[dict], files: RunFiles, n_versions: int = 6,
         workers: int = 1, timeout_s: int = 1800,
-        worker: str | None = None) -> dict:
+        worker: str | None = None, held: dict | None = None) -> dict:
     """
     Process `packages`, each in a process of its own, and write the run's
     files. Returns what happened: the number of packages finished, the
@@ -859,27 +1539,43 @@ def run(packages: list[dict], files: RunFiles, n_versions: int = 6,
 
     The frozen dataset is refused here too, not only by main(), so that
     a call from other code cannot write into it either.
+
+    `held` makes the run start from the published data: what read_held
+    gives, and "new_only" (True for --new-only, False for --catchup).
+    With --catchup a package that ends without a result (timeout,
+    killed twice, an error of the pipeline) has each of its held
+    releases written to held_left.csv: every held release of a finished
+    package is then in releases.csv or in held_left.csv, never in both
+    and never in neither.
     """
     reasons = frozen_reasons(files.out)
     if reasons:
         raise ValueError("a run does not write into the frozen dataset: "
                          + "; ".join(reasons))
     total = len(packages)
-    counts = {"finished": 0, "rows": 0, "timeout": [], "killed": [],
-              "error": [], "second_try": [], "interrupted": False}
+    # held_left.csv is a --catchup file: nothing is written to it by a
+    # run that does not analyse held releases again, whatever a child
+    # hands back.
+    catching_up = held is not None and not held["new_only"]
+    counts = {"finished": 0, "rows": 0, "left": 0, "timeout": [],
+              "killed": [], "error": [], "second_try": [],
+              "interrupted": False}
     started = time.time()
 
     def record(pkg: dict, status: str, payload: dict) -> None:
         name = pkg["name"]
-        rows, failures, meta, rels, sigs = [], [], [], [], []
+        rows, failures, meta, rels, sigs, left = [], [], [], [], [], []
         if status == "ok":
             rows, failures = payload["rows"], payload["failures"]
             meta, rels = payload["meta"], payload["rels"]
             sigs = payload.get("sigs", [])
+            if catching_up:
+                left = payload.get("left", [])
         elif status == "timeout":
             # Expected for a handful of giants. Data, not a crash.
-            failures = [failure(name, "timeout", "Timeout",
-                                f"exceeded {timeout_s}s")]
+            failures = [failure(
+                name, "timeout", "Timeout",
+                f"exceeded {payload.get('limit', timeout_s)}s")]
         elif status == "killed":
             failures = [failure(
                 name, "killed", "KilledBySignal",
@@ -891,19 +1587,32 @@ def run(packages: list[dict], files: RunFiles, n_versions: int = 6,
             # printed, its traceback, is shown; the row keeps the last line.
             if payload.get("printed", "").strip():
                 print(payload["printed"].rstrip("\n"), flush=True)
-            failures = [failure(name, "pipeline", "UnexpectedError",
-                                short(payload["message"]))]
+            failures = [failure(
+                name, "pipeline", "UnexpectedError",
+                short(local_free(payload["message"],
+                                 files.sdists.resolve())))]
         if status != "ok":
             counts[status].append(name)
+            if catching_up:
+                mine = held["statuses"].get(name, {})
+                left = [left_row(name, version, mine[version],
+                                 "pipeline" if status == "error" else status,
+                                 failures[0]["message"])
+                        for version in held_chain(mine)]
 
         append_rows(files.changes, rows, CHANGE_COLS)
         append_rows(files.releases, rels, RELEASE_COLS)
         append_rows(files.failures, failures, FAILURE_COLS)
         append_rows(files.packages, meta, PACKAGE_COLS)
         append_rows(files.signatures, sigs, SIGNATURE_COLS)
+        append_rows(files.held_left, left, HELD_LEFT_COLS)
         mark_done(files.done, name)
+        # The package is whole in the files: from here a rerun keeps it
+        # (cut_back).
+        note_written(files)
         counts["finished"] += 1
         counts["rows"] += len(rows)
+        counts["left"] += len(left)
 
         n = counts["finished"]
         flag = "" if not failures else f"  ({len(failures)} failure(s))"
@@ -915,7 +1624,7 @@ def run(packages: list[dict], files: RunFiles, n_versions: int = 6,
     def child(pkg: dict, tmp: pathlib.Path) -> tuple[str, dict]:
         try:
             return run_child(pkg, n_versions, timeout_s, files.sdists, tmp,
-                             worker or WORKER)
+                             worker or WORKER, held_for(held, pkg["name"]))
         except Exception as e:      # the child could not be started or read
             return "error", {"message": f"{type(e).__name__}: {e}"}
 
@@ -1038,7 +1747,45 @@ def main() -> None:
                          "(default 1800)")
     ap.add_argument("--out", type=pathlib.Path, default=DATA,
                     help="the folder the run writes to (default: data)")
+    ap.add_argument("--catchup", action="store_true",
+                    help="start from the published data: analyse its held "
+                         "releases again and every release after them")
+    ap.add_argument("--new-only", action="store_true",
+                    help="start from the published data: analyse only the "
+                         "releases after the newest held one")
+    ap.add_argument("--held", type=pathlib.Path, default=None,
+                    help="the data file --catchup and --new-only start "
+                         "from (default: fixer/data/breakrank.sqlite)")
     args = ap.parse_args()
+
+    # Starting from the published data. Settled before anything else, so
+    # that a wrong start writes nothing.
+    held = None
+    if args.catchup and args.new_only:
+        sys.exit("--catchup and --new-only are two ways to start: give one.")
+    if args.held is not None and not (args.catchup or args.new_only):
+        sys.exit("--held names the data file for --catchup or --new-only: "
+                 "give one of the two with it.")
+    if args.catchup or args.new_only:
+        why = unpinned()
+        if why:
+            sys.exit(
+                "A run that starts from the published data needs what the "
+                "data was made with:\n  " + why.replace("; ", "\n  ") + "\n"
+                "With anything else a row the dataset holds can come out "
+                "worded another way.")
+        try:
+            held = read_held(BUNDLE if args.held is None else args.held)
+        except ValueError as e:
+            sys.exit(f"--held: {e}")
+        held["new_only"] = args.new_only
+        held["reviewed"] = {}
+        if not args.new_only:
+            try:
+                held["reviewed"] = reviewed_by_package(
+                    get_accepted_releases(), held["statuses"])
+            except (OSError, ValueError) as e:
+                sys.exit(f"The reviewed list could not be read: {short(e)}")
 
     files = RunFiles(args.out)
 
@@ -1063,9 +1810,26 @@ def main() -> None:
     except ValueError as e:
         sys.exit(f"--packages: {e}")
 
+    # From here the folder is written to: by one run at a time.
+    lock, holder = lock_folder(files)
+    if lock is None:
+        sys.exit(f"Another run is writing to {files.out} ({holder}). Two "
+                 "runs in one folder would write their rows into each "
+                 "other's.\nWait for it, stop it, or give this run a "
+                 "folder of its own (--out).")
+    try:
+        _run_from(args, files, packages, held)
+    finally:
+        lock.close()
+
+
+def _run_from(args, files: RunFiles, packages: list[dict],
+              held: dict | None) -> None:
+    """main(), from the moment the folder is this run's alone."""
     if args.restart:
         for p in (files.changes, files.releases, files.failures,
-                  files.packages, files.signatures, files.done):
+                  files.packages, files.signatures, files.held_left,
+                  files.info, files.written, files.done):
             p.unlink(missing_ok=True)
         shutil.rmtree(files.sdists, ignore_errors=True)
         print("cleared previous run\n")
@@ -1080,7 +1844,9 @@ def main() -> None:
     # appends rows to has to have today's header.
     for path, columns in ((files.changes, CHANGE_COLS),
                           (files.releases, RELEASE_COLS),
-                          (files.signatures, SIGNATURE_COLS)):
+                          (files.packages, PACKAGE_COLS),
+                          (files.signatures, SIGNATURE_COLS),
+                          (files.held_left, HELD_LEFT_COLS)):
         if not path.exists():
             continue
         with path.open() as f:
@@ -1096,6 +1862,40 @@ def main() -> None:
                 "raising an error. Rerun with --restart for one uniform dataset."
             )
 
+    # What a run that was killed left after its last finished package.
+    try:
+        cut = cut_back(files)
+    except ValueError as e:
+        sys.exit(f"{e}.\nThe folder is not as the run before this one "
+                 "left it, so it cannot be carried on. Begin again with "
+                 "--restart, or give this run a folder of its own (--out).")
+    if cut:
+        print("The run before this one was ended while it wrote a "
+              "package. What it wrote after its last finished package "
+              "is taken out again:\n"
+              + "".join(f"  {name}: {n:,} bytes\n"
+                        for name, n in sorted(cut.items())))
+
+    why = begun_otherwise(files, held)
+    if why:
+        sys.exit(f"A run is finished the way it was begun: {why}.\n"
+                 "Start it as it was begun, give this run a folder of its "
+                 "own (--out), or begin again with --restart.")
+    if held is not None:
+        files.out.mkdir(parents=True, exist_ok=True)
+        files.info.write_text(
+            json.dumps(run_info(held, args.packages, args.versions),
+                       indent=1) + "\n", encoding="utf-8")
+        n_held = sum(1 for p in packages
+                     if held_chain(held["statuses"].get(p["name"], {})))
+        print(f"Starting from {held['path']} (releases up to "
+              f"{held['as_of']}): it holds {n_held} of these "
+              f"{len(packages)} packages.\n"
+              + ("Only the releases after the newest held one are "
+                 "analysed (--new-only).\n" if held["new_only"] else
+                 "Their held releases are analysed again, and every "
+                 "release after them (--catchup).\n"))
+
     done = load_done(files.done)
 
     # Exclude the XProtect-blocked packages up front, on a Mac. Recorded as
@@ -1110,8 +1910,18 @@ def main() -> None:
                     "excluded on macOS: sdist trips XProtect; "
                     "backfilled from the Linux ingest")
             for p in blocked], FAILURE_COLS)
+        if held is not None and not held["new_only"]:
+            # Their held releases are not analysed again here either.
+            append_rows(files.held_left, [
+                left_row(p["name"], version,
+                         held["statuses"][p["name"]][version], "skipped",
+                         "excluded on macOS")
+                for p in blocked
+                for version in held_chain(
+                    held["statuses"].get(p["name"], {}))], HELD_LEFT_COLS)
         for p in blocked:
             mark_done(files.done, p["name"])
+        note_written(files)
         done = load_done(files.done)
         print(f"skipping {len(blocked)} XProtect-blocked package(s): "
               f"{', '.join(p['name'] for p in blocked)}")
@@ -1126,7 +1936,8 @@ def main() -> None:
           f"process of its own, {args.timeout}s timeout each. "
           f"Output -> {files.changes}\n")
 
-    counts = run(todo, files, args.versions, workers, args.timeout)
+    counts = run(todo, files, args.versions, workers, args.timeout,
+                 held=held)
 
     # ------------------------------------------------------------- summary
     print(f"\n{'=' * 62}")
@@ -1161,6 +1972,28 @@ def main() -> None:
                     .sort_values("packages", ascending=False))
         print(grouped.to_string())
         print("\nThe row costing you the most PACKAGES is the one worth fixing first.")
+
+    later = not_picked_up(files.packages)
+    if later:
+        print(f"\n{sum(map(len, later.values()))} release(s) of "
+              f"{len(later)} package(s) came out since the dataset's last "
+              "day under a lower version\nthan the newest one this run "
+              "takes, and are not picked up:")
+        for name, versions in later.items():
+            print(f"  {name}: {' '.join(versions)}")
+
+    if held is not None and not held["new_only"]:
+        if files.held_left.exists():
+            left = pd.read_csv(files.held_left, keep_default_na=False)
+            print(f"\n{files.held_left}: {len(left)} held releases were "
+                  f"not analysed again and stay as the dataset has them:")
+            for reason, n in left["reason"].value_counts().items():
+                print(f"  {n:>6}  {reason}")
+        else:
+            print("\nEvery held release of these packages was analysed "
+                  "again.")
+        print(f"\nWhether this run may be loaded: "
+              f"python scripts/check_run.py --out {files.out}")
 
     size = sum(p.stat().st_size for p in files.out.rglob('*') if p.is_file())
     print(f"\nDisk now, in {files.out}: {size / 1e6:,.0f} MB")

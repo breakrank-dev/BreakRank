@@ -1,0 +1,62 @@
+# Releases that were looked at by hand (NOTES §44).
+#
+# A run that starts from the published data (run_ingest.py --catchup)
+# analyses again the releases the dataset holds. For a release it holds
+# without a verdict (unknown, no_baseline, analysis_failed) two things
+# are not taken on the run's word:
+#
+#   - a comparison that now finds changes: scripts/check_run.py and
+#     scripts/check_table.py stop, and nothing is loaded;
+#   - a release held as analysis_failed that now comes out with none:
+#     a load keeps analysis_failed (ml/db.py). A wrong "nothing broke"
+#     is the worst thing the site can show.
+#
+# A release named here has been looked at, and what the run finds for it
+# is taken.
+#
+# For a release the dataset holds WITH a verdict (analysed,
+# analysed_clean) a line says the opposite thing: what the dataset holds
+# stays. Such a release stops the checks when its rows come out another
+# way than they are held. Some do, whatever the run does: griffe's rows
+# depend on the order a package's files are read in, the dataset was
+# made on more than one machine, and a few rows were made by earlier
+# code. Named here, the release is not analysed again: the run writes
+# nothing for it and names it in held_left.csv as `reviewed`. To take
+# the new rows in its place is a step of its own, made by hand.
+#
+# So for every line: no row the dataset holds is changed or removed.
+#
+# One release a line: the package's name, a space, the version, as the
+# data file spells both. Both sides of the project agree on a line
+# before it is added.
+#
+# ---------------------------------------------------------------------
+# The 22 held releases that the trial run of all 500 packages read
+# another way (NOTES §44.12; what is true for each, §44.15). Added on
+# 28 Dec 2026.
+#
+# Three are to be corrected by hand when the catch-up is loaded. They
+# come off this list when the data file built after that is in use.
+hf-xet 1.4.0
+hf-xet 1.4.1
+rapidfuzz 3.12.1
+# For the other 19, what the dataset holds stays.
+authlib 1.7.0
+cython 3.3.0
+debugpy 1.8.22
+docutils 0.22
+jedi 0.17.1
+jedi 0.18.1
+jedi 0.20.0
+more-itertools 11.0.0
+networkx 3.3
+oauthlib 3.1.1
+parso 0.8.6
+pygments 2.21.0
+redis 8.0.0
+ruamel-yaml 0.19.0
+sglang 0.5.6
+sglang 0.5.7
+sglang 0.5.10
+sympy 1.11
+tokenizers 0.23.1
