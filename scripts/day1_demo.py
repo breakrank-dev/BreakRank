@@ -70,8 +70,7 @@ def main() -> None:
             except Exception as e:
                 # THE RULE FROM THE BOOK: log every failure with a reason.
                 # In week 2 you read these logs and find the one fix that
-                # recovers fifty packages at once. That is real engineering,
-                # and it is good interview material.
+                # recovers fifty packages at once.
                 print(f"  {label:<24} FAILED  {type(e).__name__}: {e}")
                 failures.append((package, label, f"{type(e).__name__}: {e}"))
                 continue

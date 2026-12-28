@@ -27,7 +27,12 @@ WHAT GOES WITH THEM, in the same transaction:
   - each release that lost rows has n_changes recounted from the table,
     and one left with no row and reading `analysed` becomes
     analysed_clean, which is what the loader writes for it now: it was
-    diffed, and what the diff found was its version string.
+    diffed, and what the diff found was its version string;
+  - from migration 008 (NOTES §43), the parameter lists of those releases
+    whose function has no PARAMETER_* row left there, by db_prune.py's
+    own statement. The rows this script removes are attribute rows, so
+    it leaves such a list only if one was there already; the statement
+    runs all the same, so that no script that deletes rows can leave one.
 
 WHY --expect, AND NOT --yes. The number the API side reads in the dry run must
 be the number that goes. So this deletes only when told the count it
@@ -57,6 +62,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from ml.db import FIXTURE_PACKAGE, connect  # noqa: E402
 from ml.features.build import metadata_strings, version_strings  # noqa: E402
+from scripts.db_prune import count_lists, drop_lists, has_lists  # noqa: E402
 
 COLUMNS = ["id", "package", "version", "symbol", "kind", "explanation",
            "release_id", "status", "n_changes"]
@@ -117,7 +123,9 @@ def plan(rows: pd.DataFrame) -> dict:
     }
 
 
-def describe(p: dict, predictions: list) -> str:
+def describe(p: dict, predictions: list, lists: int | None = None) -> str:
+    """The dry run's text. `lists` is how many parameter lists would go
+    with the rows, or None on a database without migration 008."""
     n = len(p["doomed"])
     share = n / max(p["total"], 1)
     lines = [f"\nbreakage rows in table: {p['total']:,}",
@@ -143,23 +151,30 @@ def describe(p: dict, predictions: list) -> str:
                      "   ".join(f"{v} {c:,}" for v, c in predictions))
     else:
         lines.append("  prediction rows on them: none")
+    if lists is not None:
+        lines.append(f"  parameter lists that go with them, their function "
+                     f"having no PARAMETER_* row left: {lists:,}")
     return "\n".join(lines)
 
 
-def delete(conn, p: dict, has_status: bool) -> dict:
-    """The one transaction: predictions, then the rows, then the
-    releases' counts and the clean status. Returns what each step did."""
+def delete(conn, p: dict, has_status: bool, with_lists: bool = False) -> dict:
+    """The one transaction: predictions, then the rows, then the parameter
+    lists they leave behind (where the database has that table), then the
+    releases' counts and the clean status. Returns what each step did;
+    `lists` is None when there is no such table."""
     from sqlalchemy import text
 
     ids, rids = p["doomed"], p["releases"]
-    done = {"prediction": 0, "breakage": 0, "recounted": 0, "clean": 0,
-            "left_marked": None}
+    done = {"prediction": 0, "breakage": 0, "lists": None, "recounted": 0,
+            "clean": 0, "left_marked": None}
     done["prediction"] = conn.execute(
         text("DELETE FROM prediction WHERE breakage_id = ANY(:ids)"),
         {"ids": ids}).rowcount
     done["breakage"] = conn.execute(
         text("DELETE FROM breakage WHERE id = ANY(:ids)"),
         {"ids": ids}).rowcount
+    if with_lists:
+        done["lists"] = drop_lists(conn, rids)
     if has_status and rids:
         done["recounted"] = conn.execute(text("""
             UPDATE release SET n_changes = (SELECT count(*) FROM breakage b
@@ -207,15 +222,21 @@ def main() -> None:
     engine = connect()
     with engine.connect() as conn:
         rows, has_status = fetch(conn)
+        with_lists = has_lists(conn)
         p = plan(rows)
         predictions = conn.execute(text("""
             SELECT model_version, count(*) FROM prediction
             WHERE breakage_id = ANY(:ids) GROUP BY 1 ORDER BY 1
         """), {"ids": p["doomed"]}).fetchall() if p["doomed"] else []
-    print(describe(p, [(v, int(c)) for v, c in predictions]))
+        n_lists = (count_lists(conn, p["releases"], p["doomed"])
+                   if with_lists else None)
+    print(describe(p, [(v, int(c)) for v, c in predictions], n_lists))
     if not has_status:
         print("  (no analysis_status column: migration 005 is not applied, "
               "so no release is recounted)")
+    if not with_lists:
+        print("  (no signature_change table: migration 008 is not applied, "
+              "so there is no parameter list to remove)")
 
     n = len(p["doomed"])
     if not n:
@@ -234,9 +255,12 @@ def main() -> None:
                  f"{n}.")
 
     with engine.begin() as conn:
-        done = delete(conn, p, has_status)
+        done = delete(conn, p, has_status, with_lists)
     print(f"\ndeleted {done['prediction']:,} prediction rows and "
           f"{done['breakage']:,} breakage rows, in one transaction;")
+    if done["lists"] is not None:
+        print(f"removed {done['lists']:,} parameter list(s) whose function "
+              "has no PARAMETER_* row left;")
     print(f"recounted n_changes on {done['recounted']:,} releases, "
           f"{done['clean']:,} of them now analysed_clean.")
 

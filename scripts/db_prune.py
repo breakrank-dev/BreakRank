@@ -77,6 +77,16 @@ a word, and the ones from earlier loads were split between superseded
 and aged out. Now they are named first, as what they are, whatever else
 they would be. Decided by ml/db.py's not_a_change(), build.py's two
 rules, from the explanation the table keeps as detail.griffe_message.
+
+THE PARAMETER LISTS GO WITH THEIR ROWS (NOTES §43, 26 Dec). From migration
+008 the table signature_change holds, for a release and a function, the
+function's parameters before and after. The loader writes a list only
+beside a PARAMETER_* row of that function, and deletes none. So when this
+script deletes rows, it removes, in the same transaction, the lists of
+the releases that lost rows where no PARAMETER_* row of the function is
+left. A function that keeps one such row keeps its list, and no other
+release is looked at. The dry run counts them. Without migration 008
+there is no such table and nothing is done.
 """
 
 import argparse
@@ -97,6 +107,57 @@ BAD_ROOTS = ("python.", "bindings.", "py_src.", "crates.", "_cffi_src.")
 # it is a symptom — a stale changes.csv, the wrong database, a half-failed
 # ingest. Refuse and make a human look.
 MAX_SHARE = 0.05
+
+# The parameter lists (migration 008) a deletion leaves with nothing to
+# describe: those of the releases that lost rows (:rids) whose function
+# has no PARAMETER_* row left in that release. scripts/db_drop_versions.py
+# runs the same statement, and scripts/db_extras.py counts such lists.
+NO_ROW_LEFT = """NOT EXISTS (SELECT 1 FROM breakage b
+                      WHERE b.release_id = s.release_id
+                        AND b.symbol_path = s.symbol_path
+                        AND starts_with(b.kind, 'PARAMETER_'){but})"""
+DROP_LISTS = ("DELETE FROM signature_change s\n"
+              "    WHERE s.release_id = ANY(:rids)\n      AND "
+              + NO_ROW_LEFT.format(but=""))
+# The same lists counted before anything is deleted: the rows about to
+# go (:ids) are not counted as left.
+COUNT_LISTS = ("SELECT count(*) FROM signature_change s\n"
+               "    WHERE s.release_id = ANY(:rids)\n      AND "
+               + NO_ROW_LEFT.format(
+                   but="\n                        AND NOT (b.id = ANY(:ids))"))
+
+
+def has_lists(conn) -> bool:
+    """Whether the database has the table of parameter lists
+    (migration 008)."""
+    from sqlalchemy import text
+
+    return bool(conn.execute(text("""
+        SELECT 1 FROM information_schema.tables
+        WHERE table_name = 'signature_change'
+    """)).fetchone())
+
+
+def count_lists(conn, rids: list, ids: list) -> int:
+    """How many parameter lists drop_lists() would remove once the rows
+    `ids` are deleted. A SELECT, for the dry run."""
+    from sqlalchemy import text
+
+    if not rids:
+        return 0
+    return int(conn.execute(text(COUNT_LISTS),
+                            {"rids": rids, "ids": ids}).scalar() or 0)
+
+
+def drop_lists(conn, rids: list) -> int:
+    """Remove the parameter lists of the releases `rids` whose function
+    has no PARAMETER_* row left there. Called after the rows are deleted,
+    in the same transaction. Returns how many went."""
+    from sqlalchemy import text
+
+    if not rids:
+        return 0
+    return conn.execute(text(DROP_LISTS), {"rids": rids}).rowcount
 
 
 def classify(found: list, ours: set, live_rel: set) -> dict:
@@ -232,13 +293,22 @@ def main() -> None:
             JOIN release r ON r.id = b.release_id
             JOIN package p ON p.id = r.package_id
         """)).fetchall()
+        # The table of parameter lists exists from migration 008.
+        with_lists = has_lists(conn)
 
-    total = len(found)
-    groups = classify(found, ours, live_rel)
-    bad, superseded, aged = (groups["bad"], groups["superseded"],
-                             groups["aged"])
+        total = len(found)
+        groups = classify(found, ours, live_rel)
+        bad, superseded, aged = (groups["bad"], groups["superseded"],
+                                 groups["aged"])
 
-    doomed = bad + superseded
+        doomed = bad + superseded
+        gone = set(doomed)
+        # The releases that lose rows: recounted after the delete (§33.7),
+        # and the only ones whose parameter lists are looked at.
+        rids = sorted({int(tuple(r)[7]) for r in found
+                       if tuple(r)[0] in gone})
+        n_lists = count_lists(conn, rids, doomed) if with_lists else None
+
     print(f"\nbreakage rows in table: {total:,}")
     print(f"  un-importable root   {len(bad):>5}   delete")
     print(f"  superseded           {len(superseded):>5}   delete")
@@ -248,6 +318,12 @@ def main() -> None:
           f"{'':12}these (F1, F39; NOTES §33.5), with its own dry run")
     print(f"\nwould delete {len(doomed):,} rows "
           f"({len(doomed) / max(total, 1):.1%} of the table)")
+    if n_lists is None:
+        print("no signature_change table (migration 008 is not applied): "
+              "no parameter list to remove")
+    else:
+        print(f"and with them {n_lists:,} parameter list(s) whose function "
+              "would have no PARAMETER_* row left")
 
     if not doomed:
         print("\nNothing to do.")
@@ -287,9 +363,8 @@ def main() -> None:
         return
 
     # predictions carry a foreign key to breakage, so they go first; then
-    # the releases that lost rows are recounted (§33.7), same transaction.
-    gone = set(doomed)
-    rids = sorted({int(tuple(r)[7]) for r in found if tuple(r)[0] in gone})
+    # the parameter lists the rows leave behind (§43), and the releases
+    # that lost rows are recounted (§33.7), all in the same transaction.
     with engine.begin() as conn:
         n_pred = conn.execute(
             text("DELETE FROM prediction WHERE breakage_id = ANY(:ids)"),
@@ -297,9 +372,13 @@ def main() -> None:
         n_brk = conn.execute(
             text("DELETE FROM breakage WHERE id = ANY(:ids)"),
             {"ids": doomed}).rowcount
+        n_gone = drop_lists(conn, rids) if with_lists else None
         n_rel, emptied = recount(conn, rids) if has_count else (0, [])
 
     print(f"\ndeleted {n_pred:,} prediction rows and {n_brk:,} breakage rows;")
+    if n_gone is not None:
+        print(f"removed {n_gone:,} parameter list(s) whose function has no "
+              "PARAMETER_* row left.")
     if has_count:
         print(f"n_changes set from the table on {n_rel:,} release(s) that "
               "lost rows.")

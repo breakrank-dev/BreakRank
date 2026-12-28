@@ -8,7 +8,8 @@ given, never into the frozen dataset, and with no child left behind?
 No network. The children here are stand-ins, except in case 7: small
 programs that take the same eight arguments as the real child
 (run_ingest.WORKER) and then do one thing each, by the package's name:
-  ok-*          one row, one release, the package's metadata
+  ok-*          one row, one release with the version it was compared
+                with, one parameter list, the package's metadata
   kill-always   kills itself, every time
   kill-once     kills itself the first time and is fine the second
   kill-dirty    leaves unpacked source behind, then kills itself
@@ -32,7 +33,10 @@ What is expected:
                stage `killed` with the signal's number; boom is
                `pipeline` with the last line it printed; alarm and stuck
                are `timeout`. Every package is marked done, the parent
-               wrote its five files and nothing else, no child is left
+               wrote its six files and nothing else (signatures.csv
+               among them, with the pipeline's header and one list
+               for each of the three; releases.csv with the version
+               each release was compared with), no child is left
                running, the source the dirty child left is gone, every
                child was told which process started it, each second
                try had nothing running beside it, what the child that
@@ -44,7 +48,8 @@ What is expected:
                on three packages writes them; run again it has nothing
                to do and changes no file, also when the folder is typed
                through one that does not exist (cmd/new/..); with
-               --restart it writes them again. On a Mac the blocked
+               --restart it writes them again, the parameter lists
+               too, and the earlier ones are gone. On a Mac the blocked
                package is recorded as skipped and never started; on
                Linux it runs.
   the refusal  a folder with the holdout's manifest is refused before
@@ -59,7 +64,10 @@ What is expected:
                being there, and changes.csv, releases.csv,
                packages.csv or usage.csv having the sha256 the data
                file names. A folder of its own is free; a changes.csv
-               with an older header is refused. A data file that is
+               with an older header is refused, and so is a
+               releases.csv from before it had version_from and a
+               signatures.csv with other columns, each named and each
+               kept as it was. A data file that is
                missing or cannot be read is told apart from one that
                names no file, and the command says so.
                process_package has no default folder. The command is
@@ -70,7 +78,10 @@ What is expected:
                that is not data/sdists and is not there yet: the row's
                explanation still starts with data/sdists/, the unpacked
                source is deleted, no folder named data appears, and the
-               working directory is afterwards where it was. A folder
+               working directory is afterwards where it was. Its second
+               release says it was compared with the first; the first,
+               which has no baseline, names none. No parameter changed,
+               so there is no parameter list. A folder
                that a killed try of the package left is in no one's
                way. The row is the same when the
                run is started outside its folder, when the folder is
@@ -244,7 +255,10 @@ else:
                          "github_repo": None}],
                "rels": [{"package": name, "version": "2.0",
                          "released_at": "2026-12-01", "status": "analysed",
-                         "n_changes": 1}]}
+                         "n_changes": 1, "version_from": "1.0"}],
+               "sigs": [{"package": name, "version_from": "1.0",
+                         "version_to": "2.0", "symbol": name + ".f",
+                         "old_parameters": "[]", "new_parameters": "[]"}]}
 with open(result, "w") as f:
     json.dump(payload, f)
 ''' % (ri.CHANGE_COLS,)
@@ -368,6 +382,19 @@ def case_run(tmp):
           (sorted(column(files.releases, "package")),
            sorted(column(files.packages, "package"))),
           (["kill-once", "ok-a", "ok-b"], ["kill-once", "ok-a", "ok-b"]))
+    check("releases.csv has the pipeline's header, and each release says "
+          "which version it was compared with",
+          (lines(files.releases)[0].split(","),
+           sorted(column(files.releases, "version_from"))),
+          (ri.RELEASE_COLS, ["1.0", "1.0", "1.0"]))
+    check("signatures.csv has the pipeline's header and the parameter list "
+          "of each of the three",
+          (lines(files.signatures)[0].split(","),
+           sorted((r["package"], r["symbol"], r["old_parameters"])
+                  for r in table(files.signatures))),
+          (ri.SIGNATURE_COLS,
+           [("kill-once", "kill-once.f", "[]"), ("ok-a", "ok-a.f", "[]"),
+            ("ok-b", "ok-b.f", "[]")]))
 
     fail = {r["package"]: [r[c] for c in ri.FAILURE_COLS[1:]]
             for r in table(files.failures)}
@@ -413,12 +440,12 @@ def case_run(tmp):
           ((files.sdists / "kill-dirty").exists(), len(ri._children),
            len(pids_of(files.out)), none_alive(pids_of(files.out))),
           (False, 0, 11, True))
-    check("the parent wrote its five files and nothing else",
+    check("the parent wrote its six files and nothing else",
           sorted(p.name for p in files.out.iterdir()
                  if p.suffix not in (".log", ".flag")
                  and p.name not in ("sdists", "running")),
           ["changes.csv", "done.txt", "failures.csv", "packages.csv",
-           "releases.csv"])
+           "releases.csv", "signatures.csv"])
     check("every child is told which process started it, and the run "
           "does not report that it was stopped",
           (set(lines(files.out / "parents.log")), counts["interrupted"]),
@@ -470,6 +497,9 @@ def case_command(tmp):
               (stop, sorted(column(out / "changes.csv", "package")),
                (out / "failures.csv").exists()),
               (None, ["ok-a", "ok-b", "transformers"], False))
+        check("and the parameter lists of all three are written",
+              sorted(column(out / "signatures.csv", "package")),
+              ["ok-a", "ok-b", "transformers"])
         before = {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()}
         stop, printed = run_main(args)
         after = {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()}
@@ -497,6 +527,10 @@ def case_command(tmp):
                lines(out / "tries.log").count("transformers")),
               (None, ["ok-a", "ok-b"],
                [["transformers", "skipped", "", "XProtectBlocked"]], 1))
+        check("--restart writes the parameter lists again and the earlier "
+              "ones are gone: two packages' lists, not five",
+              sorted(column(out / "signatures.csv", "package")),
+              ["ok-a", "ok-b"])
         check("the list is for a Mac only, and BREAKRANK_NO_SKIP switches it off",
               (ri.xprotect_skip(), _with_env(ri.xprotect_skip),
                _on("linux", ri.xprotect_skip)),
@@ -689,6 +723,29 @@ def refusal(tmp):
            lines(older / "changes.csv")[0]),
           (True, "package,symbol,kind"))
 
+    # The two other files a run adds rows to. releases.csv had five
+    # columns until 26 Dec 2026; signatures.csv is new, so any other
+    # header is not this pipeline's.
+    headers = {"releases.csv": "package,version,released_at,status,n_changes",
+               "signatures.csv": "package,symbol"}
+    got = {}
+    for name, header in headers.items():
+        folder = tmp / ("older-" + name)
+        folder.mkdir()
+        (folder / name).write_text(header + "\n")
+        stop, _ = run_main(["--packages", "2", "--out", str(folder)])
+        got[name] = (stop is not None and "older version" in stop,
+                     stop is not None and stop.split(" was written")[0]
+                     .endswith(name),
+                     (folder / name).read_text(),
+                     sorted(q.name for q in folder.iterdir()))
+    check("a releases.csv from before version_from and a signatures.csv "
+          "with other columns are refused too: each is named, kept as it "
+          "was, and nothing is written beside it",
+          got,
+          {name: (True, True, header + "\n", [name])
+           for name, header in headers.items()})
+
 
 def case_row(tmp):
     print("\n5. THE ROW DOES NOT DEPEND ON THE RUN'S FOLDER")
@@ -758,7 +815,8 @@ def case_row(tmp):
         within = ri.process_package("tiny", 7, 6, 60, pathlib.Path("."))[0]
         # Started in a folder above it.
         os.chdir(tmp)
-        rows, fails, meta, rels = ri.process_package("tiny", 7, 6, 60, sdists)
+        rows, fails, meta, rels, sigs = ri.process_package(
+            "tiny", 7, 6, 60, sdists)
         nest_above = ri.process_package("nest", 9, 6, 60, sdists)
         # A version that has no module named like the package.
         missing = [ri.process_package(name, 3, 6, 60, sdists)
@@ -785,6 +843,10 @@ def case_row(tmp):
     check("the releases: the first has no baseline, the second was analysed",
           [(r["version"], r["status"], r["n_changes"]) for r in rels],
           [("1.0", "no_baseline", ""), ("2.0", "analysed", 1)])
+    check("the second says it was compared with the first, the first names "
+          "no version, and no parameter changed, so there is no list",
+          ([r["version_from"] for r in rels], sigs),
+          (["", "1.0"], []))
     check("no failure, the unpacked source is deleted, no folder named data, "
           "and the working directory is where it was",
           (fails, (sdists / "tiny").exists(), (tmp / "data").exists(),
@@ -811,6 +873,11 @@ def case_row(tmp):
            for found in missing],
           [([], [("griffe", "1.0 -> 2.0", "RuntimeError")],
             [("1.0", "no_baseline"), ("2.0", "analysis_failed")])] * 2)
+    check("a pair that failed names no version it was compared with, and "
+          "has no parameter list",
+          [([r["version_from"] for r in found[3]], found[4])
+           for found in missing],
+          [(["", ""], [])] * 2)
 
     P = pathlib.Path
     check("only a file in the unpack folder is rewritten, however its path "
@@ -1277,11 +1344,13 @@ def case_real_child(tmp):
     seen = [json.loads(line) for line in lines(out / "child.log")]
     check("the real child, started as a run starts it, with the folder for "
           "the source named relative to the working directory: it gives "
-          "the row and leaves nothing unpacked",
+          "the row, what each release was compared with and its parameter "
+          "lists (none here), and leaves nothing unpacked",
           (code, said, (out / "sdists" / "tiny").exists()),
           (0, {"status": "ok", "symbols": ["tiny.gone"],
                "places": ["data/sdists/tiny/1.0/tiny-1.0/tiny/__init__.py"],
-               "failures": []}, False))
+               "failures": [], "compared_with": ["", "1.0"], "lists": []},
+           False))
     check("it was told which process started it, worked in the package's "
           "own folder, and had no entry for the working directory on its "
           "import path",
@@ -1363,7 +1432,10 @@ def driver(mode, out, names):
         print(json.dumps({
             "status": status, "symbols": [r["symbol"] for r in rows],
             "places": [r["explanation"].split(":")[0] for r in rows],
-            "failures": payload.get("failures", payload)}))
+            "failures": payload.get("failures", payload),
+            "compared_with": [r.get("version_from", "no such key")
+                              for r in payload.get("rels", [])],
+            "lists": payload.get("sigs", "no such key")}))
         return
     if mode == "command":
         ri.get_fixed_packages = lambda limit=None: packages[:limit]

@@ -26,6 +26,12 @@ Since 12 Oct (NOTES §33.5) "what we sent" leaves out the version-string
 and package-metadata rows the loader no longer writes; the ones still in
 the table from earlier loads are counted on a line of their own, for
 scripts/db_drop_versions.py, and not classed with the rest.
+
+Since 26 Dec (NOTES §43) it also counts the parameter lists (migration
+008) whose function has no PARAMETER_* row in their release. The loader
+writes a list only beside such a row, and the two scripts that delete
+rows remove the lists those rows leave, so the count should be 0. If it
+is not, the statement that would remove them is printed, not run.
 """
 
 import json
@@ -66,6 +72,48 @@ def not_sent_any_more(extra: list, in_db: dict) -> set:
             if m and k[0] != FIXTURE_PACKAGE}
 
 
+# A parameter list with nothing to describe: no PARAMETER_* row of its
+# function in its release. The same condition as in scripts/db_prune.py,
+# over the whole table instead of the releases that lost rows.
+LISTS_ALONE = """FROM signature_change s
+    WHERE NOT EXISTS (SELECT 1 FROM breakage b
+                      WHERE b.release_id = s.release_id
+                        AND b.symbol_path = s.symbol_path
+                        AND starts_with(b.kind, 'PARAMETER_'))"""
+
+
+def lists_alone(conn) -> tuple[int, int] | None:
+    """(parameter lists in the table, those whose function has no
+    PARAMETER_* row in their release), or None on a database without
+    migration 008. Two SELECTs and a look at the catalogue."""
+    from sqlalchemy import text
+
+    if not conn.execute(text("""
+            SELECT 1 FROM information_schema.tables
+            WHERE table_name = 'signature_change'""")).fetchone():
+        return None
+    total = conn.execute(text(
+        "SELECT count(*) FROM signature_change")).scalar()
+    alone = conn.execute(text("SELECT count(*) " + LISTS_ALONE)).scalar()
+    return int(total or 0), int(alone or 0)
+
+
+def describe_lists(found: tuple[int, int] | None) -> str:
+    if found is None:
+        return ("\nparameter lists: no signature_change table (migration "
+                "008 is not applied)")
+    total, alone = found
+    text = (f"\nparameter lists (signature_change): {total:,}\n"
+            f"   of them with no PARAMETER_* row of their function in "
+            f"their release: {alone:,}")
+    if alone:
+        text += ("\n   NOT RUN, a suggestion. scripts/db_prune.py and "
+                 "scripts/db_drop_versions.py remove\n   these for the "
+                 "releases they delete rows from; for the whole table "
+                 "it is:\n\n   DELETE " + LISTS_ALONE + ";")
+    return text
+
+
 def audit_other_tables(engine, changes, rels) -> None:
     """A fixture breakage row implies fixture rows behind it.
 
@@ -97,6 +145,7 @@ def audit_other_tables(engine, changes, rels) -> None:
         """)).fetchall()
         n_pred = conn.execute(
             text("SELECT count(*) FROM prediction")).scalar()
+        lists = lists_alone(conn)
 
     print("\n" + "=" * 68)
     print("  THE TABLES BEHIND THEM")
@@ -117,6 +166,7 @@ def audit_other_tables(engine, changes, rels) -> None:
         print("   will add a real one alongside it rather than replacing it.")
 
     print(f"\nprediction rows: {n_pred:,}")
+    print(describe_lists(lists))
 
 
 def main() -> None:

@@ -9,9 +9,12 @@ Load the pipeline's CSVs into Postgres. The last piece before the site works.
 Reads  data/packages.csv        -> package
        data/changes.csv         -> release, breakage (minus the rows that
                                    are not changes; see not_a_change)
-       data/releases.csv        -> release.analysis_status, n_changes, and
-                                   the releases that changed nothing
-                                   (optional; see release_plan)
+       data/releases.csv        -> release.analysis_status, n_changes,
+                                   version_from, and the releases that
+                                   changed nothing (optional; see
+                                   release_plan)
+       data/signatures.csv      -> signature_change (optional; migration
+                                   008)
        data/usage.csv           -> usage_index
        with --scores, the ranker that ships (NOTES §36.2), path length:
        artifacts/path_metrics.json -> model_run
@@ -103,6 +106,16 @@ ART = pathlib.Path("artifacts")
 CHANGES, PACKAGES, USAGE = (DATA / "changes.csv", DATA / "packages.csv",
                             DATA / "usage.csv")
 RELEASES = DATA / "releases.csv"
+SIGNATURES = DATA / "signatures.csv"
+
+# moved_to IS NOT LOADED YET. It says where a removed object seems to
+# have gone, and it is a guess from names (api_extract.moved_to_of). The
+# API puts it into the sentence the site shows as soon as it is in
+# `detail`. So it stays in changes.csv until a sample of it has been
+# read by hand against a pass mark written first, and both sides have
+# agreed (NOTES §43.3). That decision is this line, changed in a pull
+# request of its own.
+LOAD_MOVED_TO = False
 
 # The values release.analysis_status accepts, from the API side's migrations 005,
 # 006 and 007. releases.csv also records `pre_release` and `dev_release`:
@@ -239,18 +252,28 @@ def release_rows(changes: pd.DataFrame) -> list[dict]:
     release in it, including quiet ones. A version appearing only as a
     `version_from` still happened, so it goes in with a null date and null
     bump — an honest gap rather than an invented value.
+
+    version_from is the older side of the pair a release's rows came
+    from (migration 009). A version seen only as an older side has none,
+    and neither has a release whose rows name two older sides, which a
+    file put together from two runs can hold: which of the two the rows
+    in the table came from is then not on record.
     """
     later = (changes.groupby(["package", "version_to"])
              .agg(released_at=("released_at", "max"),
-                  version_from=("version_from", "first"))
+                  version_from=("version_from", "first"),
+                  older_sides=("version_from", "nunique"))
              .reset_index().rename(columns={"version_to": "version"}))
     later["bump_type"] = [bump_type(a, b) for a, b
                           in zip(later["version_from"], later["version"])]
-    later = later[["package", "version", "released_at", "bump_type"]]
+    later["version_from"] = later["version_from"].where(
+        later["older_sides"] == 1, None)
+    later = later[["package", "version", "released_at", "bump_type",
+                   "version_from"]]
 
     seen = set(zip(later["package"], later["version"]))
     earlier = [{"package": p, "version": v, "released_at": None,
-                "bump_type": None}
+                "bump_type": None, "version_from": None}
                for p, v in set(zip(changes["package"], changes["version_from"]))
                if (p, v) not in seen]
 
@@ -263,11 +286,25 @@ def load_releases() -> pd.DataFrame | None:
     if not RELEASES.exists():
         return None
     rel = pd.read_csv(RELEASES, dtype={"package": str, "version": str,
-                                       "released_at": str, "status": str})
+                                       "released_at": str, "status": str,
+                                       "version_from": str})
     # APPEND-ONLY, like packages.csv: a resumed or retried run writes its
     # packages again. The later row is the newer verdict, and two rows for
     # one release inside one upsert would abort the whole transaction.
     return rel.drop_duplicates(["package", "version"], keep="last")
+
+
+def load_signatures() -> pd.DataFrame | None:
+    """data/signatures.csv, or None for a run made before it existed. One
+    row per function with a changed parameter in a pair (run_ingest's
+    SIGNATURE_COLS). Read as text throughout: the two lists are JSON."""
+    if not SIGNATURES.exists():
+        return None
+    sig = pd.read_csv(SIGNATURES, dtype=str, keep_default_na=False)
+    # Append-only, like the other files of a run: the later row is the
+    # newer one.
+    return sig.drop_duplicates(["package", "version_to", "symbol"],
+                               keep="last")
 
 
 def _version_order(v: str):
@@ -355,6 +392,12 @@ def release_plan(changes: pd.DataFrame, releases: pd.DataFrame | None,
 
     use = releases[releases["package"].isin(agree)]
     storable = use["status"].isin(allowed)
+    # The older side of a clean release's pair is written by the run
+    # itself (run_ingest's RELEASE_COLS, NOTES §43). A file from before
+    # that has no such column, and then nothing is claimed: the next
+    # lower release of the chain is what `prev` below is, and that is a
+    # reading of the file, not the run's own record.
+    said = "version_from" in use.columns
     for p, g in use[storable].groupby("package"):
         chain = sorted(g.loc[g["status"].isin(CHAIN_STATUSES), "version"],
                        key=_version_order)
@@ -365,13 +408,17 @@ def release_plan(changes: pd.DataFrame, releases: pd.DataFrame | None,
                 continue
             prev = (before.get(r.version) if r.status == "analysed_clean"
                     else None)
+            older = (r.version_from if said and r.status == "analysed_clean"
+                     and isinstance(r.version_from, str) and r.version_from
+                     else None)
             known[key] = {"package": p, "version": r.version,
                           "released_at": (r.released_at
                                           if isinstance(r.released_at, str)
                                           and r.released_at else None),
                           "bump_type": bump_type(prev, r.version) if prev
                           else None,
-                          "analysis_status": r.status, "n_changes": 0}
+                          "analysis_status": r.status, "n_changes": 0,
+                          "version_from": older}
             unknown.pop(key, None)
 
     skipped = use.loc[~storable, "status"].value_counts().to_dict()
@@ -467,7 +514,10 @@ def shield_verdicts(known: list, state: dict) -> tuple[list, list, list]:
                                          or rows > 0):
             kept = (("analysed_clean", count) if status == "analysed_clean"
                     else ("analysed", rows))
-            r = {**r, "analysis_status": kept[0], "n_changes": kept[1]}
+            # kept=True: the verdict written is an earlier run's, so the
+            # older side the table holds for it stays too (write_all).
+            r = {**r, "analysis_status": kept[0], "n_changes": kept[1],
+                 "version_from": None, "kept": True}
             shielded.append((key[0], key[1], incoming, kept[0], kept[1],
                              rows))
         out.append(r)
@@ -616,6 +666,42 @@ def default_change(message: str) -> tuple[str, str] | None:
     return valid[0] if len(valid) == 1 else None
 
 
+# griffe's sentence for a parameter that changed kind:
+#   f(b): Parameter kind was changed: positional or keyword -> keyword-only
+KIND_CHANGED = re.compile(r"Parameter kind was changed: (.*) -> (.*)\Z", re.S)
+# The five names griffe has for a parameter's kind (its ParameterKind).
+PARAMETER_KINDS = {"positional-only", "positional or keyword",
+                   "variadic positional", "keyword-only", "variadic keyword"}
+
+
+def kind_change(message: str) -> tuple[str, str] | None:
+    """(old, new) out of griffe's "Parameter kind was changed: OLD -> NEW",
+    as default_change does for a default. Both have to be one of griffe's
+    five names; anything else and nothing is claimed. Read from the
+    message, so rows ingested before these keys existed get both on
+    their next load with no re-ingest."""
+    found = KIND_CHANGED.search(message)
+    if not found:
+        return None
+    old, new = found.group(1).strip(), found.group(2).strip()
+    if old in PARAMETER_KINDS and new in PARAMETER_KINDS:
+        return old, new
+    return None
+
+
+def _int(row, field: str) -> int | None:
+    """A CSV cell as a whole number, or None for an empty one. A column
+    with empty cells reads back as floats, so 2 comes as 2.0."""
+    text = _text(row, field).strip()
+    if not text:
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    return int(number) if number == int(number) else None
+
+
 def detail_of(row) -> dict:
     """The variable payload — the keys the API renders sentences from.
 
@@ -633,6 +719,32 @@ def detail_of(row) -> dict:
         values = default_change(d["griffe_message"])
         if values:
             d["old_value"], d["new_value"] = values
+    # FOUR KEYS FROM 26 DEC 2026 (NOTES §38.11, §43), each written only when
+    # the file has the value, as with the deprecation marker below: a row
+    # without the key says nothing, it does not say no.
+    #
+    # export_paths: every path downstream code could write for the
+    # symbol, as a list. It is the column the shipped score is computed
+    # from (public_depth), copied here so that the table holds what the
+    # data file is built from.
+    paths = [q for q in _text(row, "export_paths").split(";") if q]
+    if paths:
+        d["export_paths"] = paths
+    # old_position, new_position: griffe's index of a moved parameter,
+    # before and after. The first parameter is 0 and self is counted, so
+    # this is not a number to show as it is.
+    if str(row.kind) == "PARAMETER_MOVED":
+        old, new = _int(row, "old_position"), _int(row, "new_position")
+        if old is not None and new is not None:
+            d["old_position"], d["new_position"] = old, new
+    # old_kind, new_kind: out of griffe's message.
+    if str(row.kind) == "PARAMETER_CHANGED_KIND":
+        kinds = kind_change(d["griffe_message"])
+        if kinds:
+            d["old_kind"], d["new_kind"] = kinds
+    # moved_to: only once LOAD_MOVED_TO says so (see there).
+    if LOAD_MOVED_TO and str(row.kind) == "OBJECT_REMOVED":
+        d["moved_to"] = _text(row, "moved_to")
     # ONLY WHEN TRUE, and that is the whole design. `detail` is already a
     # JSON column, so this adds no column and needs no migration — but a
     # key written on every row would be a claim on every row, and a
@@ -651,7 +763,10 @@ def detail_of(row) -> dict:
         # may be older, so "already marked deprecated in" is the accurate
         # wording on the API side.
         d["was_deprecated_in"] = _text(row, "version_from")
-    return {k: v for k, v in d.items() if v}
+    # An empty value is left out. A position of 0 is a value, not an
+    # empty one: the first parameter stands at 0.
+    return {k: v for k, v in d.items()
+            if v or (isinstance(v, int) and not isinstance(v, bool))}
 
 
 def _flag(row, field: str) -> bool:
@@ -720,6 +835,50 @@ def breakage_rows(changes: pd.DataFrame, release_id: dict):
         })
         keys.append((r.package, r.version_to, r.symbol, r.kind, sub))
     return rows, keys, dropped
+
+
+def signature_rows(signatures, release_id: dict, breakages: list[dict]):
+    """The parameter lists to write, and what was left out and why.
+
+    One row per release and function, and only for a function that has a
+    PARAMETER_* row among the breakage rows of this load: a list with no
+    such row beside it is a list about nothing (migration 008). Left out
+    and counted: a list whose release is not written, a list whose
+    function has no PARAMETER_* row here, and a list whose text is not a
+    JSON array. A second list for one function in one release is the same
+    function reached twice, and the first is kept, as breakage_rows does.
+    """
+    left = {"release not written": 0, "no PARAMETER_* row": 0,
+            "not a JSON list": 0}
+    if signatures is None:
+        return [], {}
+    wanted = {(r["release_id"], r["symbol_path"]) for r in breakages
+              if str(r["kind"]).startswith("PARAMETER_")}
+    rows, seen = [], set()
+    for g in signatures.itertuples(index=False):
+        rid = release_id.get((g.package, g.version_to))
+        if rid is None:
+            left["release not written"] += 1
+            continue
+        key = (rid, g.symbol)
+        if key not in wanted:
+            left["no PARAMETER_* row"] += 1
+            continue
+        if key in seen:
+            continue
+        try:
+            old = json.loads(g.old_parameters)
+            new = json.loads(g.new_parameters)
+        except (TypeError, ValueError):
+            old = new = None
+        if not isinstance(old, list) or not isinstance(new, list):
+            left["not a JSON list"] += 1
+            continue
+        seen.add(key)
+        rows.append({"release_id": rid, "symbol_path": g.symbol,
+                     "old_parameters": json.dumps(old),
+                     "new_parameters": json.dumps(new)})
+    return rows, {k: n for k, n in left.items() if n}
 
 
 # ----------------------------------------------------------------- schema
@@ -795,12 +954,27 @@ def check_schema(conn, allow_lossy: bool) -> dict[str, bool]:
         "inherited_by": "inherited_by" in have["breakage"],
         "positive_rate": "positive_rate" in have["model_run"],
         "analysis_status": {"analysis_status", "n_changes"} <= have["release"],
+        # Migrations 008 and 009 (26 Dec 2026): the table of parameter
+        # lists, and the older side of a release's pair.
+        "signatures": {"release_id", "symbol_path", "old_parameters",
+                       "new_parameters"} <= have.get("signature_change",
+                                                     set()),
+        "version_from": "version_from" in have["release"],
     }
     for name in ("inherited_by", "positive_rate", "analysis_status"):
         if not caps[name]:
             print(f"  note: {name} not present — migration 005 is not applied,"
                   f"\n        so that value is not written. Everything else "
                   "loads normally.")
+
+    if not caps["signatures"]:
+        print("  note: no signature_change table — migration 008 is not "
+              "applied, so the\n        parameter lists are not written. "
+              "Everything else loads normally.")
+    if not caps["version_from"]:
+        print("  note: release has no version_from column — migration 009 "
+              "is not applied,\n        so the older side of a pair is not "
+              "written. Everything else loads normally.")
 
     # WHICH STATUSES THIS DATABASE ACCEPTS, read from its own CHECK
     # constraint rather than assumed. Migration 006 added no_baseline and
@@ -841,10 +1015,11 @@ def executemany(conn, sql: str, rows: list[dict]) -> None:
 
 
 def write_all(conn, changes, usage, packages, caps, score_map,
-              releases=None, metrics=None) -> None:
+              releases=None, metrics=None, signatures=None) -> None:
     """Every write, in one transaction. `metrics` is the model_run row the
     scores go under: artifacts/metrics.json (METRICS) unless given, or
-    path length's, PATH_METRICS (NOTES §36.2)."""
+    path length's, PATH_METRICS (NOTES §36.2). `signatures` is
+    data/signatures.csv as load_signatures reads it, or None."""
     from sqlalchemy import text
 
     pkgs = package_rows(changes, packages)
@@ -885,10 +1060,42 @@ def write_all(conn, changes, usage, packages, caps, score_map,
                        v=", :analysis_status, :n_changes")
     unknown_ok = bool(caps["analysis_status"]) and UNKNOWN in caps["statuses"]
     if caps["analysis_status"]:
-        executemany(conn, upsert.format(
-            **with_status,
-            s=",\n                analysis_status = EXCLUDED.analysis_status,"
-              "\n                n_changes = EXCLUDED.n_changes"), known)
+        verdict = dict(with_status)
+        set_status = (",\n                analysis_status = "
+                      "EXCLUDED.analysis_status,"
+                      "\n                n_changes = EXCLUDED.n_changes")
+        if caps.get("version_from"):
+            # THE OLDER SIDE OF THE PAIR GOES WITH THE VERDICT (migration
+            # 009). It is written when today's files compared the release
+            # (analysed, analysed_clean), also as NULL when they do not
+            # say what with. It is left as the table has it when the
+            # status written is an earlier run's (rule B kept it) or says
+            # only that today's run did not compare the release: the
+            # verdict the table holds is then still that earlier run's,
+            # and so is its older side.
+            for r in known:
+                r["write_from"] = (r["analysis_status"] in COMPARED
+                                   and not r.get("kept"))
+                if not r["write_from"]:
+                    r["version_from"] = None
+                r.setdefault("version_from", None)
+            verdict = dict(c=with_status["c"] + ", version_from",
+                           v=with_status["v"] + ", :version_from")
+            set_status += (",\n                version_from = CASE"
+                           "\n                    WHEN CAST(:write_from AS "
+                           "boolean)"
+                           "\n                    THEN EXCLUDED.version_from"
+                           "\n                    ELSE release.version_from "
+                           "END")
+        executemany(conn, upsert.format(**verdict, s=set_status), known)
+        if caps.get("version_from"):
+            compared = [r for r in known if r["write_from"]]
+            named = sum(1 for r in compared if r["version_from"])
+            print(f"  version_from  {named:>7,}   of the {len(compared):,} "
+                  "release(s) compared today, written with the version\n"
+                  f"{'':25}they were compared with; the other "
+                  f"{len(compared) - named:,} with none, the files\n"
+                  f"{'':25}do not say (migration 009)")
         rest = unknown
         if unknown_ok:
             # THE RELEASES THE FILES CANNOT ESTABLISH ARE WRITTEN AS
@@ -1000,6 +1207,31 @@ def write_all(conn, changes, usage, packages, caps, score_map,
         print(f"  ** {len(set(keys)) - len(br_id):,} distinct changes did not "
               "survive the uniqueness key.\n  ** That is the sub_target "
               "problem — see migration 004.")
+
+    if caps.get("signatures"):
+        # The parameter lists of the functions whose PARAMETER_* rows were
+        # just sent (migration 008). A list already there is replaced by
+        # today's. None is deleted here, as no breakage row is: a list
+        # whose rows are gone is db_prune's to remove.
+        srows, left = signature_rows(signatures, rel_id, rows)
+        executemany(conn, """
+            INSERT INTO signature_change (release_id, symbol_path,
+                                          old_parameters, new_parameters)
+            VALUES (:release_id, :symbol_path,
+                    CAST(:old_parameters AS jsonb),
+                    CAST(:new_parameters AS jsonb))
+            ON CONFLICT (release_id, symbol_path) DO UPDATE
+                SET old_parameters = EXCLUDED.old_parameters,
+                    new_parameters = EXCLUDED.new_parameters
+        """, srows)
+        held = int(conn.execute(text(
+            "SELECT count(*) FROM signature_change")).scalar() or 0)
+        print(f"  signatures    {len(srows):>7,} sent, {held:,} in table"
+              + ("" if signatures is not None else
+                 "   (no data/signatures.csv: a run made before that "
+                 "file existed)")
+              + "".join(f"\n{'':25}left out, {why}: {n:,}"
+                        for why, n in left.items()))
 
     # Same guard, same reason. usage.csv has never carried a duplicate
     # symbol, but it is written by a resumable scanner and nothing in the
@@ -1203,7 +1435,8 @@ def score_everything(ranker: str = "model") -> dict:
             for r in df.itertuples(index=False)}
 
 
-def dry_run(changes, usage, packages, releases=None) -> None:
+def dry_run(changes, usage, packages, releases=None,
+            signatures=None) -> None:
     # Filtered to the packages the writer will create, as write_all does,
     # so the preview counts the same rows the load will write.
     names = {p["name"] for p in package_rows(changes, packages)}
@@ -1260,6 +1493,34 @@ def dry_run(changes, usage, packages, releases=None) -> None:
     print(f"  breakage      {len(rows):>7,}   (a row already in the database "
           "gets every column\n                         refreshed, "
           "inherited_by included)")
+    srows, left = signature_rows(signatures, fake, rows)
+    print(f"  signatures    {len(srows):>7,}   parameter lists (migration 008)"
+          + ("" if signatures is not None else
+             "; no data/signatures.csv,\n" + " " * 25 + "a run made before "
+             "that file existed")
+          + "".join(f"\n{'':25}left out, {why}: {n:,}"
+                    for why, n in left.items()))
+    compared = [r for r in known if r["analysis_status"] in COMPARED]
+    with_from = sum(1 for r in compared if r.get("version_from"))
+    print(f"  version_from  {with_from:>7,}   of the {len(compared):,} "
+          "compared release(s) say what they were compared\n"
+          f"{'':25}with (migration 009)")
+    keys_new = {"export_paths": 0, "old_position": 0, "old_kind": 0,
+                "moved_to": 0}
+    for r in rows:
+        d = json.loads(r["detail"])
+        for k in keys_new:
+            keys_new[k] += k in d
+    moved = int((kept["kind"].eq("OBJECT_REMOVED")
+                 & kept["moved_to"].fillna("").astype(str).ne("")).sum()
+                ) if "moved_to" in kept.columns else 0
+    print(f"  detail keys   export_paths on {keys_new['export_paths']:,} "
+          f"rows, positions on {keys_new['old_position']:,}, kinds on "
+          f"{keys_new['old_kind']:,},\n{'':16}moved_to on "
+          f"{keys_new['moved_to']:,}"
+          + ("" if LOAD_MOVED_TO else
+             f" ({moved:,} in the file are not loaded: LOAD_MOVED_TO is "
+             "False)"))
     print(f"  usage_index   {len(usage):>7,}")
 
     if analysed > broke:
@@ -1302,6 +1563,7 @@ def main() -> None:
 
     changes, usage, packages = load_frames()
     releases = load_releases()
+    signatures = load_signatures()
     print(f"{len(changes):,} changes   {len(usage):,} used symbols   "
           f"{changes['package'].nunique()} packages\n")
     if packages is not None:
@@ -1315,7 +1577,7 @@ def main() -> None:
                   "had.\n")
 
     if args.dry_run:
-        dry_run(changes, usage, packages, releases)
+        dry_run(changes, usage, packages, releases, signatures)
         return
 
     score_map = score_everything(args.ranker) if args.scores else None
@@ -1326,7 +1588,7 @@ def main() -> None:
     with engine.begin() as conn:
         caps = check_schema(conn, args.allow_missing_sub_target)
         write_all(conn, changes, usage, packages, caps, score_map, releases,
-                  metrics=metrics)
+                  metrics=metrics, signatures=signatures)
     print("\ndone. Every write above is idempotent — rerun it any time.")
 
 

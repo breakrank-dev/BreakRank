@@ -534,12 +534,18 @@ def diff_versions(package_name: str, old_path, new_path,
 
 
 def diff_series(package_name: str, versions: list[tuple[str, object]],
-                modules: list[str] | None = None):
+                modules: list[str] | None = None,
+                signatures: dict | None = None):
     """
     Diff a whole chain of versions, loading each one EXACTLY ONCE.
 
     `versions` is [(version_label, search_path), ...] oldest first. Yields
     (version_from, version_to, rows) per consecutive pair.
+
+    `signatures`, when the caller passes a dict, is filled as the pairs
+    are diffed: {(version_from, version_to): [the parameter lists of the
+    functions that pair's PARAMETER_* rows are on]}. The caller owns it,
+    as it owns nothing else here, so what is yielded stays as it was.
 
     Why this exists, measured rather than assumed. Profiling the pipeline:
     griffe is 96% of the runtime, downloads are 4%. And inside griffe,
@@ -606,9 +612,12 @@ def diff_series(package_name: str, versions: list[tuple[str, object]],
     prev_col = load_all_modules(prev_path, modules)
     for label, path in versions[1:]:
         col = load_all_modules(path, modules)
+        found = [] if signatures is not None else None
         try:
             rows = diff_collections(package_name, prev_col, col, modules,
-                                    module_history)
+                                    module_history, found)
+            if signatures is not None:
+                signatures[(prev_label, label)] = found
             for r in rows:
                 m = module_of(r["symbol"])
                 module_history[m] = module_history.get(m, 0) + 1
@@ -850,6 +859,152 @@ def sub_target_of(b) -> str:
     return ""
 
 
+# Where griffe says a moved parameter went, in the breakage's details:
+#   position: from 2 to 3 (+1)
+# The index is griffe's. The first parameter is 0 and self is counted.
+_POSITION = re.compile(r"position: from (\d+) to (\d+)")
+
+
+def positions_of(b) -> tuple[int, int] | None:
+    """(old index, new index) of a moved parameter, or None.
+
+    Only PARAMETER_MOVED carries them, and only when griffe's details
+    read as above: a value that is not there is not made up.
+    """
+    if b.kind.name != "PARAMETER_MOVED":
+        return None
+    found = _POSITION.search(str(getattr(b, "details", "") or ""))
+    return (int(found.group(1)), int(found.group(2))) if found else None
+
+
+# The two kinds that take whatever is left over: *args and **kwargs.
+_VARIADIC = {"variadic positional", "variadic keyword"}
+
+
+def parameter_list(function) -> list[dict] | None:
+    """A function's parameters in signature order: name, kind (one of
+    griffe's five names) and default (its source text, None without one).
+    self and cls are in the list, as griffe has them.
+
+    *args and **kwargs have no default in any source. griffe gives them
+    "()" and "{}", and those are written as None here, as for any other
+    parameter without one.
+
+    None, and so no list at all, if the object has no parameters to read
+    or one of them has no kind: a list is written whole or not written.
+    """
+    try:
+        out = []
+        for q in function.parameters:
+            kind = str(q.kind.value)
+            out.append({"name": str(q.name), "kind": kind,
+                        "default": (None if q.default is None
+                                    or kind in _VARIADIC else str(q.default))})
+        return out
+    except Exception:
+        return None
+
+
+def signature_pair(b, old_col) -> tuple[list[dict], list[dict]] | None:
+    """(old parameter list, new parameter list) of the function behind a
+    PARAMETER_* breakage, or None when one of the two cannot be read.
+
+    griffe hands over the NEW function as the breakage's object and the
+    old PARAMETER as its old value, and a parameter knows its function.
+    A breakage with no old parameter (one that was only added) has
+    nothing of the old function on it, so the old function is then
+    looked up by the same path in the old version. If the old version
+    only re-exported the function there, what is found is griffe's
+    alias, which answers for its target.
+    """
+    old = getattr(getattr(b, "old_value", None), "function", None)
+    if old is None:
+        try:
+            old = old_col[b.obj.path]
+        except Exception:
+            return None
+    before, after = parameter_list(old), parameter_list(b.obj)
+    if before is None or after is None:
+        return None
+    return before, after
+
+
+def _in_tests(path: str) -> bool:
+    return any(q == "tests" or q.startswith("test_") for q in path.split("."))
+
+
+def importable_names(col, modules: list[str]
+                     ) -> dict[tuple[str, str], list[str]]:
+    """What the modules declare at module level: {(name, kind): [path, ...]}.
+
+    These are the names code imports: a function, a class, an attribute
+    or a submodule that sits directly in a module. Members of classes
+    are not walked, and neither is anything under the package's tests.
+    No alias is followed and none is listed: an alias is another name
+    for an object that is listed where it is declared, and following one
+    can raise (NOTES §9.1). Built for moved_to, once per side of a pair
+    and only for a pair that removed something.
+    """
+    out: dict[tuple[str, str], list[str]] = {}
+    stack = [col[m] for m in modules if m in col]
+    while stack:
+        module = stack.pop()
+        for member in (getattr(module, "members", {}) or {}).values():
+            if getattr(member, "is_alias", False):
+                continue
+            try:
+                key = (str(member.name), str(member.kind.value))
+                path = str(member.path)
+                inner = bool(member.is_module)
+            except Exception:
+                continue
+            if _in_tests(path):
+                continue
+            out.setdefault(key, []).append(path)
+            if inner:
+                stack.append(member)
+    return out
+
+
+def moved_to_of(b, old_names: dict, new_names: dict) -> str:
+    """Where a removed name seems to have gone, or "".
+
+    Said only of a name code imports (the removed object sits directly
+    in a module), and only when there was one and there is one: the old
+    version declares exactly one object of that name and kind at module
+    level, the removed one, and the new version declares exactly one,
+    under the same top-level module. Two of the name on either side, or
+    none in the new version, and nothing is said.
+
+    The same top-level module, because a distribution can ship two trees
+    with the same names side by side: kubernetes 36.0.0 has kubernetes
+    and kubernetes_asyncio, and a module the first dropped is still in
+    the second. That is not a move (NOTES §43.3).
+
+    What is not in importable_names() can never be given one: a member
+    of a class, since a method's name alone (create_time, __repr__) is
+    shared by classes that have nothing to do with each other (§43.3); a
+    removed re-export, whose object is still declared where it was;
+    anything under the package's tests.
+
+    This is a guess from names, so the loader keeps it out of the table
+    until a sample has been read by hand (ml/db.py, LOAD_MOVED_TO).
+    """
+    if b.kind.name != "OBJECT_REMOVED":
+        return ""
+    try:
+        key = (str(b.obj.name), str(b.obj.kind.value))
+        path = str(b.obj.path)
+    except Exception:
+        return ""
+    if old_names.get(key) != [path]:
+        return ""
+    now = new_names.get(key, [])
+    if len(now) != 1 or now[0].split(".")[0] != path.split(".")[0]:
+        return ""
+    return now[0]
+
+
 def defining_path(obj) -> str | None:
     """Where an INHERITED member is actually defined, or None if declared.
 
@@ -956,13 +1111,19 @@ def fold_inherited(breakages) -> tuple[list, dict[tuple[str, str, str], int]]:
 
 def diff_collections(package_name: str, old_col, new_col,
                      modules: list[str],
-                     module_history: dict[str, int] | None = None) -> list[dict]:
+                     module_history: dict[str, int] | None = None,
+                     signatures: list | None = None) -> list[dict]:
     """Rows for one pair of already-loaded griffe collections.
 
     `module_history` counts breakages already seen in each module EARLIER
     IN THIS CHAIN, and the caller owns it because only the caller knows
     the chain. Passing None gives every row 0, which is the honest value
     for a pair diffed on its own.
+
+    `signatures`, when the caller passes a list, gets one entry per
+    function that has a PARAMETER_* row in this pair: its symbol, and its
+    parameter list in the old and in the new version (signature_pair).
+    One per function, however many of its parameters changed.
     """
     module_history = module_history if module_history is not None else {}
     shared = [m for m in modules if m in old_col and m in new_col]
@@ -1020,6 +1181,11 @@ def diff_collections(package_name: str, old_col, new_col,
         if m in old_col:
             deprecated_paths(old_col[m], out=deprecated)
 
+    # The names each side declares at module level, for moved_to. Walked
+    # only if this pair removed something, and then once per side.
+    declared: tuple[dict, dict] | None = None
+    with_lists: set[str] = set()
+
     rows = []
     seen: set[tuple[str, str, str]] = set()
     for b in breakages:
@@ -1053,6 +1219,22 @@ def diff_collections(package_name: str, old_col, new_col,
         if fingerprint in seen:
             continue
         seen.add(fingerprint)
+
+        position = positions_of(b)
+        moved_to = ""
+        if b.kind.name == "OBJECT_REMOVED":
+            if declared is None:
+                declared = (importable_names(old_col, modules),
+                            importable_names(new_col, modules))
+            moved_to = moved_to_of(b, *declared)
+        if (signatures is not None and b.kind.name.startswith("PARAMETER_")
+                and symbol not in with_lists):
+            pair = signature_pair(b, old_col)
+            if pair is not None:
+                with_lists.add(symbol)
+                signatures.append({"package": package_name, "symbol": symbol,
+                                   "old_parameters": pair[0],
+                                   "new_parameters": pair[1]})
 
         rows.append(
             {
@@ -1125,6 +1307,15 @@ def diff_collections(package_name: str, old_col, new_col,
                 # single row could not otherwise say.
                 "inherited_by": inherited_by.get(
                     (symbol, b.kind.name, sub_target), 0),
+                # griffe's index of a moved parameter, before and after:
+                # the first parameter is 0 and self is counted. Empty for
+                # every other kind.
+                "old_position": position[0] if position else "",
+                "new_position": position[1] if position else "",
+                # Where a removed name seems to have gone (moved_to_of): a
+                # guess from names, empty unless there was one of the name
+                # and there is one, somewhere else.
+                "moved_to": moved_to,
             }
         )
 
