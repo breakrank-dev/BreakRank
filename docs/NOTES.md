@@ -14755,3 +14755,23 @@ for the code as it is, and all were noticed.
   to griffe's maintainers.
 - **The first machine's kind of disk**, as rebuilt for 44.9, was not
   checked on that machine.
+
+### 44.19 The checks on the first machine (28 Dec)
+
+The six test scripts were run once each on the first machine on 28 Dec,
+in the foreground, from the repository root, at 79428b0, the fourth
+commit of this branch, each with `PYTHONDONTWRITEBYTECODE=1
+.venv/bin/python -B` and the script's name. The last ended at 19:02 IST
+by that machine's clock.
+
+- scripts/test_ingest_fields.py: 62 checks of 62 in 1.3 seconds.
+- scripts/test_ingest_held.py: 145 checks of 145 in 18.9 seconds.
+- scripts/test_ingest_run.py: 106 checks of 106 in 52.2 seconds.
+- scripts/test_check_run.py: 51 checks of 51 in 4.1 seconds.
+- scripts/test_check_table.py: 41 checks of 41 in 1.0 seconds.
+- scripts/test_db_loader.py: 127 checks of 127 in 0.9 seconds.
+
+macOS 27.3.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
+database was used, and no ingest was run on that machine: the children
+of these tests are stand-ins or work on a package written by the test,
+and nothing is fetched.
