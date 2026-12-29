@@ -462,7 +462,7 @@ Every step that deletes or rewrites rows has a read-only dry run, and the two ne
 
 ---
 
-## December 2026 — Decisions 26 to 28
+## December 2026 — Decisions 26 to 29
 
 **26. Releases use fixed version tags (v0.1.0 first)**
 
@@ -478,3 +478,8 @@ Why: a release where nothing broke has no change rows to hold it, so detail cann
 
 A stored value the API puts into a sentence is cut to 200 characters at the point the sentence is built, ending in "…". The database keeps the whole value. Names and import paths are never cut, because half an import path is wrong rather than short.
 Why: a changed default is source text of any length, and nothing limited it, so one long default could fill a release page. Stored values of more than a million characters do occur (seven changed values of ghapi in the December trial run). Shortening on the way out leaves the data intact for the pipeline and the fixer, and needs no re-ingest if the limit changes.
+
+**29. The API fetches the six detail keys a sentence reads, for the rows it returns (29 Dec 2026)**
+
+Neither query selects breakage.detail. Both build an object holding only old_value, new_value, old_kind, new_kind, was_deprecated_in and moved_to, with jsonb_strip_nulls so a key the row does not have stays missing rather than becoming null. The two values are cut to 201 characters in SQL — MAX_VALUE + 1, derived from the renderer's limit and never written out a second time — which is what shorten() needs to give the same sentence it gives for the whole value. The release endpoint applies its limit first and builds the object for the rows that survived; /analyze carries only the row id through the newest-copy and ranking steps and joins back to breakage after the per_release cut. Ranking in both now ends on kind, because two changes of different kind on one symbol can share a score, a symbol_path and a sub_target, and the release query sorts twice.
+Why: the coming catch-up load brings rows with more than a million characters in detail, and most of what detail holds — griffe_message above all — is never read for a sentence. /analyze was carrying that through every step for rows it then threw away. This needs no migration and no index, and the responses are unchanged apart from the order of rows that were previously tied on all four keys.
