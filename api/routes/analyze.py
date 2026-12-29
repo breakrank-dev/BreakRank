@@ -23,6 +23,7 @@ from api.schemas.analyze import (
     UpToDate,
 )
 from api.schemas.breakages import Breakage
+from api.services.detail import DETAIL_JSON, VALUE_CHARS
 from api.services.explanation import render
 from api.services.requirements import parse_requirements, releases_after
 
@@ -46,10 +47,16 @@ RELEASES_SQL = text("""
 
 # :release_ids lists each package's releases oldest first, so a higher
 # array position means a newer release of that package.
+#
+# detail is not carried through any of these steps (decision 29). The rows
+# here are every public change in up to ten releases of each package, and
+# nearly all of them are dropped: by the newest-copy rule, and then by
+# :per_release. Only the id travels, and the detail each sentence needs is
+# joined back at the end for the rows that are left.
 BREAKAGES_SQL = text("""
     WITH in_range AS (
         SELECT b.id, b.release_id, r.package_id, b.symbol_path, b.kind, b.sub_target,
-               b.detail, COALESCE(b.inherited_by, 0) AS inherited_by,
+               COALESCE(b.inherited_by, 0) AS inherited_by,
                array_position(CAST(:release_ids AS BIGINT[]), CAST(b.release_id AS BIGINT)) AS pos
         FROM breakage b
         JOIN release r ON r.id = b.release_id
@@ -64,27 +71,39 @@ BREAKAGES_SQL = text("""
         ORDER BY package_id, symbol_path, kind, sub_target, pos DESC
     ),
     ranked AS (
-        SELECT n.release_id, n.symbol_path, n.kind, n.sub_target, n.detail, n.inherited_by,
+        SELECT n.id, n.release_id, n.symbol_path, n.kind, n.sub_target, n.inherited_by,
                p.score,
                COALESCE(u.user_count, 0) AS user_count,
                COUNT(*) OVER per_release AS release_total,
                COUNT(p.score) OVER per_release AS release_scored,
                COUNT(*) FILTER (WHERE COALESCE(u.user_count, 0) > 0) OVER per_release
                    AS release_imported,
+               -- kind is the last key, as on the release endpoint: two
+               -- changes of different kind on one symbol can share a score,
+               -- a symbol_path and a sub_target, and must not be numbered
+               -- one way here and ordered another way there.
                ROW_NUMBER() OVER (
                    PARTITION BY n.release_id
                     ORDER BY p.score DESC NULLS LAST,
                             CASE WHEN p.score IS NULL THEN COALESCE(u.user_count, 0) END DESC,
-                            n.symbol_path ASC, n.sub_target ASC
+                            n.symbol_path ASC, n.sub_target ASC, n.kind ASC
                ) AS rn
         FROM newest_copy n
         LEFT JOIN prediction p ON p.breakage_id = n.id AND p.model_version = :model_version
         LEFT JOIN usage_index u ON u.symbol_path = n.symbol_path
         WINDOW per_release AS (PARTITION BY n.release_id)
+    ),
+    cut AS (
+        -- The rows the response will hold. The join below runs for these
+        -- only, so a change that lost its place never has a detail read
+        -- for it.
+        SELECT * FROM ranked WHERE rn <= :per_release
     )
-    SELECT * FROM ranked
-    WHERE rn <= :per_release
-    ORDER BY release_id, rn
+    SELECT c.*,
+           """ + DETAIL_JSON + """
+    FROM cut c
+    JOIN breakage b ON b.id = c.id
+    ORDER BY c.release_id, c.rn
 """)
 
 
@@ -144,6 +163,7 @@ def analyze(body: AnalyzeRequest) -> AnalyzeResponse:
                     "release_ids": release_ids,
                     "model_version": config.MODEL_VERSION,
                     "per_release": body.per_release,
+                    "value_chars": VALUE_CHARS,
                 },
             ).all()
             for row in rows:
@@ -195,7 +215,10 @@ def _release_result(release, rows) -> ReleaseResult:
                     row.kind,
                     row.symbol_path,
                     row.user_count,
-                    row.detail,
+                    # `or {}` as on the release endpoint: a row whose detail
+                    # holds none of the six keys arrives as an empty object,
+                    # and both endpoints must read that the same way.
+                    row.detail or {},
                     sub_target=row.sub_target,
                     inherited_by=row.inherited_by,
                 ),
