@@ -73,6 +73,67 @@ Input capped at 100 packages.
 {"model_version": "v0-fake", "pr_auc": 0.0, "precision_at_10": 0.0,
  "ndcg_at_20": 0.0, "trained_at": "...", "baselines": {}}
 
+## What the loader stores, and what the API returns
+
+The schema is seven tables, applied by nine numbered migrations in
+`db/migrations/`.
+
+**None of what follows reaches a client today.** No endpoint returns
+`breakage.detail`, and nothing reads `signature_change` or
+`release.version_from`. The only place any of it shows is the wording of
+`explanation`, which the API composes (decision 4). It is written down here
+because the response fields above are the contract and these are not: a
+later endpoint may expose them, and until one does, a client must not
+expect them.
+
+### `breakage.detail` (JSONB, migration 003)
+
+Every key is written **only when it is known**. A missing key means "not
+known"; it never means "no". A `changes.csv` from before a key existed
+cannot tell "we looked and found nothing" apart from "we never looked", so
+absence is left meaningless on purpose.
+
+- `export_paths`: a list of strings, on a row of any kind. The shorter
+  names the symbol can be imported by. The shipped score is computed from
+  these same values (decision 19).
+- `old_position`, `new_position`: whole numbers, on `PARAMETER_MOVED` only.
+  griffe's index of the parameter before and after. The first parameter is
+  0 and `self` is counted, so neither number is ever shown to a user as it
+  stands.
+- `old_kind`, `new_kind`: on `PARAMETER_CHANGED_KIND` only. One of griffe's
+  five names: `positional-only`, `positional or keyword`,
+  `variadic positional`, `keyword-only`, `variadic keyword`. The API says
+  what changed when both are there and understood, and otherwise says only
+  that the kind changed.
+- `moved_to`: on `OBJECT_REMOVED` only, and never a private path. **Not
+  loaded yet** — it waits for a check by hand.
+
+Older keys, unchanged: `griffe_message`, `griffe_kind`, `parameter` or
+`removed_bases`, `old_value` and `new_value` (`PARAMETER_CHANGED_DEFAULT`),
+`deprecated_before` and `was_deprecated_in`.
+
+A stored value put into a sentence is shortened to 200 characters there,
+ending in "…", and kept whole in the database. A changed default is source
+text of any length, and stored values of more than a million characters do
+occur (seven changed values of ghapi in the December trial run). Names and
+import paths are never shortened.
+
+### `signature_change` (migration 008)
+
+One row per release and function that has a `PARAMETER_*` change — one row
+for the function, not one per change. `old_parameters` and `new_parameters`
+are arrays in signature order of `{"name", "kind", "default"}`. `kind` is
+one of the five names above. `default` is the source text of the default,
+or `null` when there is none; `*args` and `**kwargs` always have `null`.
+`self` and `cls` are included, as griffe has them.
+
+### `release.version_from` (migration 009)
+
+The version this release was compared with, for `analysed` and
+`analysed_clean`. NULL means the release was not compared, or that the
+comparison predates the column and has not been made again — never
+"compared with nothing".
+
 ## Decisions
 
 1. Unknown package → 404 with code `not_tracked` (we can't tell "doesn't exist"
