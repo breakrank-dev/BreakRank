@@ -67,9 +67,11 @@ PARAMETER_KINDS = frozenset({
 WAS_PASSABLE_BY_NAME = frozenset({"positional or keyword", "keyword-only"})
 WAS_PASSABLE_BY_POSITION = frozenset({"positional or keyword", "positional-only"})
 
-# How long a stored value may be in a sentence. Some rows hold a default of
-# more than a million characters (seven rows of ghapi), and one of those on
-# a release page would be the whole page.
+# How long a stored value may be in a sentence. A changed default is source
+# text of any length and nothing limited it, so one long default on a
+# release page would be the page. Values that long do occur: seven changed
+# values of ghapi in the December trial run passed a million characters.
+# (Those are changed values, whose own sentence does not show the value.)
 MAX_VALUE = 200
 
 # The detail keys shorten() is applied to: stored values, not names. A cut

@@ -113,8 +113,10 @@ Older keys, unchanged: `griffe_message`, `griffe_kind`, `parameter` or
 `deprecated_before` and `was_deprecated_in`.
 
 A stored value put into a sentence is shortened to 200 characters there,
-ending in "…", and kept whole in the database. Some rows hold a default of
-more than a million characters. Names and import paths are never shortened.
+ending in "…", and kept whole in the database. A changed default is source
+text of any length, and stored values of more than a million characters do
+occur (seven changed values of ghapi in the December trial run). Names and
+import paths are never shortened.
 
 ### `signature_change` (migration 008)
 

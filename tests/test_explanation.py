@@ -132,8 +132,10 @@ def test_one_character_more_is_shortened():
 
 
 def test_a_million_characters_gives_a_short_sentence():
-    # Seven rows of ghapi hold a default this long. The sentence has to end
-    # in the full stop the template puts there, not halfway through a value.
+    # Stored values this long do occur: seven changed values of ghapi in the
+    # December trial run. A default has no length limit of its own either.
+    # The sentence has to end in the full stop the template puts there, not
+    # halfway through a value.
     s = default_sentence({"old_value": "y" * 1_000_000, "new_value": "z" * 1_000_000})
     assert len(s) < 500
     assert s.endswith(" to " + "z" * (MAX_VALUE - 1) + "….")

@@ -469,7 +469,7 @@ Every step that deletes or rewrites rows has a read-only dry run, and the two ne
 Releases use fixed version tags, starting with v0.1.0. Users pin the action and the CLI to a tag, never to main or a branch. Tags are never moved or force-pushed.
 Why: a pinned tag always resolves to the same code, so a workflow or an install that worked yesterday works the same way today.
 
-**27. Parameter lists get their own table, the compared version sits on release (migrations 008 and 009, 29 Dec 2026)**
+**27. Parameter lists get their own table, the compared version sits on release (migrations 008 and 009, 26 Dec 2026)**
 
 A function with a PARAMETER_* change in a release has its old and new parameter lists stored once for the function, in signature_change, not copied into each of its change rows: redis.client.Redis.__init__ has 49 such rows in one release and one pair of lists. The version a release was compared with is a column on release, version_from, and not a key in breakage.detail.
 Why: a release where nothing broke has no change rows to hold it, so detail cannot answer "what was this compared with?" for the releases where that question is the whole answer.
@@ -477,4 +477,4 @@ Why: a release where nothing broke has no change rows to hold it, so detail cann
 **28. Long stored values are shortened in the sentence, not in the database (29 Dec 2026)**
 
 A stored value the API puts into a sentence is cut to 200 characters at the point the sentence is built, ending in "…". The database keeps the whole value. Names and import paths are never cut, because half an import path is wrong rather than short.
-Why: after the next load some rows hold a default of more than a million characters (seven rows of ghapi), and one of those on a release page would be the page. Shortening on the way out leaves the data intact for the pipeline and the fixer, and needs no re-ingest if the limit changes.
+Why: a changed default is source text of any length, and nothing limited it, so one long default could fill a release page. Stored values of more than a million characters do occur (seven changed values of ghapi in the December trial run). Shortening on the way out leaves the data intact for the pipeline and the fixer, and needs no re-ingest if the limit changes.
