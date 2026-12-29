@@ -15269,3 +15269,24 @@ it. It is on the roadmap.
   package is not read, when the package itself fits: `vertex_ray` of
   google-cloud-aiplatform, `litellm_cli` of litellm, five loose modules
   of pexpect 4.2.0, `sqlalchemy_bigquery_vendored`.
+
+### 45.10 The checks on the first machine (29 Dec)
+
+The seven test scripts were run once each on the first machine on
+29 Dec, in the foreground, from the repository root, at 1a2ce37, the
+second commit of this branch, each with `PYTHONDONTWRITEBYTECODE=1
+.venv/bin/python -B` and the script's name. The last ended at 15:27 IST
+by that machine's clock.
+
+- scripts/test_ingest_fields.py: 62 checks of 62 in 1.6 seconds.
+- scripts/test_ingest_held.py: 156 checks of 156 in 38.1 seconds.
+- scripts/test_ingest_run.py: 106 checks of 106 in 63.1 seconds.
+- scripts/test_ingest_wheel.py: 83 checks of 83 in 3.2 seconds.
+- scripts/test_check_run.py: 59 checks of 59 in 10.2 seconds.
+- scripts/test_check_table.py: 49 checks of 49 in 2.7 seconds.
+- scripts/test_db_loader.py: 127 checks of 127 in 1.8 seconds.
+
+macOS 27.3.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
+database was used, and no ingest was run on that machine: the children
+of these tests are stand-ins or work on packages written by the tests,
+and nothing is fetched.
