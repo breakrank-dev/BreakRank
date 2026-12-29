@@ -5,6 +5,7 @@ from api import config
 from api.db import engine
 from api.schemas.breakages import Breakage, BreakagesResponse
 from api.services import explanation
+from api.services.detail import DETAIL_JSON, VALUE_CHARS
 
 router = APIRouter(prefix="/packages", tags=["packages"])
 
@@ -28,30 +29,58 @@ WHERE pk.name = :name
   AND (:include_private OR b.is_private = FALSE)
 """
 
+# The limit is applied first, over the columns that rank the rows, and the
+# detail each sentence needs is built only for the rows that survived it
+# (decision 29). Selecting b.detail here would read a million characters
+# per row for a page that shows twenty.
 BREAKAGES_SQL = """
+WITH top AS (
+    SELECT
+        b.id,
+        b.symbol_path,
+        b.kind,
+        b.sub_target,
+        b.is_private,
+        b.inherited_by,
+        COALESCE(u.user_count, 0) AS user_count,
+        p.score
+    FROM breakage b
+    JOIN release r  ON r.id = b.release_id
+    JOIN package pk ON pk.id = r.package_id
+    LEFT JOIN prediction  p ON p.breakage_id = b.id
+                           AND p.model_version = :model_version
+    LEFT JOIN usage_index u ON u.symbol_path = b.symbol_path
+    WHERE pk.name = :name
+      AND r.version = :version
+      AND (:include_private OR b.is_private = FALSE)
+    ORDER BY p.score DESC NULLS LAST,
+             CASE WHEN p.score IS NULL THEN COALESCE(u.user_count, 0) END DESC,
+             b.symbol_path ASC,
+             b.sub_target ASC,
+             b.kind ASC
+    LIMIT :limit
+)
 SELECT
-    b.symbol_path,
-    b.kind,
-    b.sub_target,
-    b.is_private,
-    b.inherited_by,
-    b.detail,
-    COALESCE(u.user_count, 0) AS user_count,
-    p.score
-FROM breakage b
-JOIN release r  ON r.id = b.release_id
-JOIN package pk ON pk.id = r.package_id
-LEFT JOIN prediction  p ON p.breakage_id = b.id
-                       AND p.model_version = :model_version
-LEFT JOIN usage_index u ON u.symbol_path = b.symbol_path
-WHERE pk.name = :name
-  AND r.version = :version
-  AND (:include_private OR b.is_private = FALSE)
-ORDER BY p.score DESC NULLS LAST,
-         CASE WHEN p.score IS NULL THEN COALESCE(u.user_count, 0) END DESC,
-         b.symbol_path ASC,
-         b.sub_target ASC
-LIMIT :limit
+    t.symbol_path,
+    t.kind,
+    t.sub_target,
+    t.is_private,
+    t.inherited_by,
+    t.user_count,
+    t.score,
+    """ + DETAIL_JSON + """
+FROM top t
+JOIN breakage b ON b.id = t.id
+-- A join does not keep the order a CTE was written in, so the ordering is
+-- restated here over the rows the limit left. Both copies must stay
+-- identical, and kind is the last key in both so that two changes of
+-- different kind on one symbol cannot sort one way inside and another way
+-- outside.
+ORDER BY t.score DESC NULLS LAST,
+         CASE WHEN t.score IS NULL THEN t.user_count END DESC,
+         t.symbol_path ASC,
+         t.sub_target ASC,
+         t.kind ASC
 """
 
 
@@ -71,6 +100,7 @@ def get_breakages(
         "model_version": config.MODEL_VERSION,
         "include_private": include_private,
         "limit": limit,
+        "value_chars": VALUE_CHARS,
     }
 
     with engine.connect() as conn:
