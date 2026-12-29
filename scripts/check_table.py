@@ -1,0 +1,570 @@
+"""
+May this run be loaded into this table? (NOTES §44)
+
+    python scripts/check_table.py                     the run in data/
+    python scripts/check_table.py --out data/catchup --held latest.sqlite
+
+The second check of a run that starts from the published data, made in
+the job that loads it, just before the load. scripts/check_run.py held
+the run against the data file. This one holds both against the table,
+which has what the data file does not: in_dunder_all, the deprecation
+keys, the usage counts, and the rows of releases that have aged out of
+the file. It reads DATABASE_URL as the loader does and never prints it.
+It only reads: its transaction is opened read-only, and the database
+itself refuses a write in it. Exit code:
+
+    0   the load may run
+    1   it may not, and every reason is printed
+
+check_table.json in the run's folder has every list in full.
+
+1. THE TABLE AGAINST THE DATA FILE. The data file was built from the
+   files the table was loaded from, so the table has to hold it:
+
+     every row of the file is in the table, the same on what both
+     have: the message, is_private, the module depth, inherited_by,
+     the export paths (once the table has them), the version it was
+     compared with (once the table has it), and path length's score
+     (a row with no score in the table yet is counted: the load gives
+     it its first);
+     the file's user_count is the table's usage_index count of the
+     symbol, 0 where the table has none, and its alias_user_count the
+     most over the symbol and its export paths;
+     a release the file holds with a verdict has that verdict in the
+     table, the same count, the same date, and NO OTHER ROW.
+
+   The table holds more than the file, and that is no reason to stop.
+   It is the union of every run: rows on releases the file does not
+   hold (the aged-out rows of §8), and a verdict, with its rows, on a
+   release the file did not compare. The first release of a package's
+   window is no_baseline in the file, and the table keeps the verdict
+   an earlier run made of it when its window began earlier (rule B,
+   §33.9). Both are counted and listed. What a run may make of such a
+   release is the other part's, and scripts/check_run.py's.
+
+2. THE RUN AGAINST THE TABLE. What the load would send is built by the
+   loader's own functions, and for everything of it that the table
+   already has:
+
+     a row that is there is the same in every column, and every key of
+     its detail is there in the new one with the same value. ONLY ADDED
+     KEYS MAY DIFFER;
+     its path-length score, if it has one, is the same;
+     a release that has a verdict keeps it, with the same count, and the
+     version it was compared with stays what the table says;
+     a release the table holds without a verdict that now comes with
+     rows stops the load unless it is reviewed
+     (ml/ingest/accepted_releases.txt);
+     files written before the columns of NOTES §43 stop it when the
+     table holds what only newer files give. The load would refuse them
+     (ml/db.py, rule D), and this check asks the loader's own question
+     first.
+
+   Rows the table has under a release the run compared that the run
+   does not send would be left behind as superseded. On a release of the
+   data file that stops the load. On any other it is counted: those are
+   scripts/db_prune.py's to remove, by hand, with the owner's connection.
+"""
+
+import argparse
+import collections
+import json
+import pathlib
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import check_run as cr  # noqa: E402
+import ml.db as db  # noqa: E402
+from ml.ingest.packages import get_accepted_releases  # noqa: E402
+from ml.ingest.run_ingest import BUNDLE, VERDICTS, RunFiles  # noqa: E402
+from ml.model.ship import SHIPPED_LABEL, path_version  # noqa: E402
+
+# The typed columns of a breakage row, beside its key.
+COLUMNS = ["is_private", "module_depth", "is_top_level", "in_dunder_all",
+           "inherited_by"]
+
+# The statuses that are no verdict: the release was not compared.
+NO_VERDICT = ("no_baseline", "unknown", "analysis_failed")
+
+
+def same_number(a, b) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    return abs(float(a) - float(b)) < 1e-9
+
+
+# ------------------------------------------------------------------ reading
+
+def read_table(conn, caps: dict) -> dict:
+    """What the table holds, in three reads.
+
+    {"releases": {(package, version): {status, n_changes, day,
+                                       version_from}},
+     "rows": {(package, version, symbol, kind, sub_target): {the typed
+              columns, "detail": dict, "score": path length's or None}},
+     "usage": {symbol: count}}"""
+    from sqlalchemy import text
+
+    older = ", r.version_from" if caps.get("version_from") else ", NULL"
+    releases = {}
+    for name, version, status, n, at, vf in conn.execute(text(f"""
+            SELECT p.name, r.version, r.analysis_status, r.n_changes,
+                   r.released_at{older}
+            FROM release r JOIN package p ON p.id = r.package_id""")):
+        releases[(str(name), str(version))] = {
+            "status": None if status is None else str(status),
+            "n_changes": int(n or 0), "day": cr.day(at),
+            "version_from": None if vf is None else str(vf)}
+    sub = "b.sub_target" if caps.get("sub_target") else "''"
+    inherited = "b.inherited_by" if caps.get("inherited_by") else "0"
+    rows = {}
+    for (name, version, symbol, kind, sub_target, private, depth, top, in_all,
+         inherited_by, detail, score) in conn.execute(text(f"""
+            SELECT p.name, r.version, b.symbol_path, b.kind, {sub},
+                   b.is_private, b.module_depth, b.is_top_level,
+                   b.in_dunder_all, {inherited}, b.detail, pr.score
+            FROM breakage b
+            JOIN release r ON r.id = b.release_id
+            JOIN package p ON p.id = r.package_id
+            LEFT JOIN prediction pr ON pr.breakage_id = b.id
+                                   AND pr.model_version = :v"""),
+            {"v": path_version(SHIPPED_LABEL)}):
+        if isinstance(detail, str):
+            detail = json.loads(detail)
+        rows[(str(name), str(version), str(symbol), str(kind),
+              sub_target or "")] = {
+            "is_private": bool(private), "module_depth": int(depth),
+            "is_top_level": bool(top), "in_dunder_all": bool(in_all),
+            "inherited_by": int(inherited_by or 0), "detail": detail or {},
+            "score": None if score is None else float(score)}
+    usage = {str(s): int(n or 0) for s, n in conn.execute(text(
+        "SELECT symbol_path, user_count FROM usage_index"))}
+    return {"releases": releases, "rows": rows, "usage": usage}
+
+
+def sending(run: dict) -> dict:
+    """What a load of the run's files would send, by the loader's own
+    functions: the releases it has a status for, the rows with their
+    detail, and path length's score of each row; and, for rule D, which
+    of the newer columns the files lack."""
+    changes = run["changes"]
+    known, _unknown, report = db.release_plan(changes, run["releases"])
+    known = [r for r in known if r["package"] != db.FIXTURE_PACKAGE]
+    fake = {(r["package"], str(r["version"])): i
+            for i, r in enumerate(known, 1)}
+    back = {i: key for key, i in fake.items()}
+    kept = changes[~db.not_a_change(changes)]
+    sent, _keys, dropped = db.breakage_rows(kept, fake)
+    rows = {}
+    for r in sent:
+        package, version = back[r["release_id"]]
+        rows[(package, version, r["symbol_path"], r["kind"],
+              r["sub_target"])] = {
+            **{c: r[c] for c in COLUMNS}, "detail": json.loads(r["detail"])}
+    scores = {(k[0], str(k[1]), k[2], k[3], k[4]): float(s)
+              for k, s in db.path_score_map(changes).items()}
+    releases = {(r["package"], str(r["version"])): {
+        "status": r["analysis_status"], "n_changes": int(r["n_changes"]),
+        "version_from": r.get("version_from") or None,
+        "day": cr.day(r.get("released_at"))} for r in known}
+    return {"releases": releases, "rows": rows, "scores": scores,
+            "dropped": dropped, "disagree": report["disagree"],
+            "known": known, "lacks": db.lacking(changes, run["releases"])}
+
+
+# ------------------------------------------------------------------ judging
+
+def table_against_file(table: dict, data: dict) -> dict:
+    """Part 1: does the table hold the data file?"""
+    stops, same = [], collections.Counter()
+    became = collections.defaultdict(list)
+    loose = {}
+
+    def stop(why, text, package="", version="", **more):
+        stops.append({"why": why, "package": package, "version": version,
+                      "text": text, **more})
+
+    by_release = collections.defaultdict(set)
+    for key in table["rows"]:
+        by_release[key[:2]].add(key)
+
+    for key, (status, n_changes, held_day) in sorted(data["releases"].items()):
+        have = table["releases"].get(key)
+        if have is None:
+            stop("release_missing", f"the data file holds this release "
+                 f"({status}) and the table does not", *key)
+            continue
+        now = have["status"]
+        file_rows = data["changes"].get(key, {})
+        table_keys = by_release.get(key, set())
+        if held_day and have["day"] != held_day:
+            stop("date_differs", f"the release's date is {held_day} in the "
+                 f"data file and {have['day'] or 'none'} in the table", *key)
+        if status in VERDICTS:
+            if now != status or have["n_changes"] != n_changes:
+                stop("verdict_differs", f"the data file holds {status} with "
+                     f"{n_changes} change(s), the table {now} with "
+                     f"{have['n_changes']}", *key)
+                continue
+            extra = sorted(k[2:] for k in table_keys if k not in file_rows)
+            if extra:
+                stop("rows_not_in_file", f"the table has {len(extra)} "
+                     "row(s) under this release that the data file does "
+                     "not: " + "; ".join(" ".join(x for x in e if x)
+                                         for e in extra[:3]), *key)
+            same[f"{status}, the same"] += 1
+        else:
+            # Not compared in the file (no_baseline, unknown,
+            # analysis_failed), or PyPI's word (yanked, no source). The
+            # table may hold another run's verdict for it, with rows.
+            if now == status:
+                same[f"{status}, the same"] += 1
+            else:
+                became[f"{status}, {now} in the table"].append(key)
+            if table_keys and now != "analysed":
+                loose[key] = len(table_keys)
+
+    rows_same = no_score = 0
+    differ = collections.Counter()
+    for key, file_rows in sorted(data["changes"].items()):
+        older = (table["releases"].get(key) or {}).get("version_from")
+        for full, row in sorted(file_rows.items()):
+            have = table["rows"].get(full)
+            if have is None:
+                differ["the row is not in the table"] += 1
+                if len(stops) < 400:
+                    stop("row_missing", "a row of the data file is not in "
+                         f"the table: {row['symbol']} {row['kind']} "
+                         f"{row['sub_target'] or ''}".rstrip(), *key)
+                continue
+            detail = have["detail"]
+            paths = [p for p in str(row["export_paths"] or "").split(";")
+                     if p]
+            counts = [table["usage"].get(s, 0) for s in [row["symbol"]]
+                      + paths]
+            bad = [what for what, wrong in (
+                ("message", detail.get("griffe_message") != row["message"]),
+                ("is_private", have["is_private"] != bool(row["is_private"])),
+                ("module_depth", have["module_depth"]
+                 != int(row["module_depth"])),
+                ("inherited_by", have["inherited_by"]
+                 != int(row["inherited_by"] or 0)),
+                ("export_paths", "export_paths" in detail
+                 and detail["export_paths"] != paths),
+                ("version_from", older is not None
+                 and older != row["version_from"]),
+                ("score", have["score"] is not None
+                 and not same_number(have["score"], row["score"])),
+                ("user_count", counts[0] != int(row["user_count"] or 0)),
+                ("alias_user_count", max(counts)
+                 != int(row["alias_user_count"] or 0)),
+            ) if wrong]
+            no_score += have["score"] is None
+            if bad:
+                differ.update(bad)
+                if len(stops) < 400:
+                    stop("row_differs", f"{row['symbol']} {row['kind']}: "
+                         "the table and the data file differ in "
+                         + ", ".join(bad), *key)
+            else:
+                rows_same += 1
+
+    held = set(data["releases"])
+    outside = collections.Counter(k[:2] for k in table["rows"]
+                                  if k[:2] not in held)
+    return {
+        "stops": stops, "releases_same": dict(same),
+        "releases_became": {k: sorted(v) for k, v in sorted(became.items())},
+        "file_rows": sum(len(v) for v in data["changes"].values()),
+        "file_rows_the_same": rows_same, "file_rows_differ": dict(differ),
+        "file_rows_without_a_score_in_the_table": no_score,
+        "rows_under_releases_without_a_verdict": sum(loose.values()),
+        "releases_without_a_verdict_with_rows": sorted(loose),
+        "table_rows": len(table["rows"]),
+        "table_releases": len(table["releases"]),
+        "rows_on_releases_the_file_does_not_hold": sum(outside.values()),
+        "releases_the_file_does_not_hold_with_rows": len(outside),
+        "releases_the_file_does_not_hold": len(set(table["releases"]) - held),
+    }
+
+
+def run_against_table(table: dict, send: dict, data: dict,
+                      accepted: set, newer=()) -> dict:
+    """Part 2: does the load change anything the table already has?
+    `newer` is what the table holds that only files with the columns of
+    NOTES §43 can have given it (db.given_by_newer)."""
+    stops = []
+    said = collections.Counter()
+    added_keys = collections.Counter()
+    held_keys = collections.Counter()
+    in_all = 0
+    listed = collections.defaultdict(list)
+
+    def stop(why, text, package="", version="", **more):
+        stops.append({"why": why, "package": package, "version": version,
+                      "text": text, **more})
+
+    for package, counts in sorted(send["disagree"].items()):
+        stop("files_disagree", "releases.csv and changes.csv do not agree "
+             "on this package: they are not one run's files", package)
+    if newer:
+        stop("older_files", "; ".join(send["lacks"]) + ". The table holds "
+             + "; ".join(newer) + ", and the load refuses such files (rule "
+             "D, NOTES §44.5)")
+
+    for key, new in sorted(send["rows"].items()):
+        have = table["rows"].get(key)
+        if have is None:
+            said["rows that are new"] += 1
+            continue
+        bad = [c for c in COLUMNS if have[c] != new[c]]
+        gone = sorted(k for k in have["detail"] if k not in new["detail"])
+        other = sorted(k for k in have["detail"] if k in new["detail"]
+                       and have["detail"][k] != new["detail"][k])
+        score = send["scores"].get(key)
+        if have["score"] is not None and not same_number(have["score"],
+                                                         score):
+            bad.append("score")
+        if bad or gone or other:
+            stop("row_would_change", f"{key[2]} {key[3]}"
+                 + (f" {key[4]}" if key[4] else "") + ": "
+                 + "; ".join(x for x in (
+                     "another " + ", ".join(bad) if bad else "",
+                     "detail would lose " + ", ".join(gone) if gone else "",
+                     "detail would change in " + ", ".join(other)
+                     if other else "") if x), key[0], key[1],
+                 was={**{c: have[c] for c in bad if c != "score"},
+                      **{k: have["detail"][k] for k in gone + other}},
+                 now={**{c: new[c] for c in bad if c != "score"},
+                      **{k: new["detail"].get(k) for k in other}})
+            continue
+        said["rows that are there, the same"] += 1
+        held_keys.update(list(have["detail"]))
+        in_all += bool(have["in_dunder_all"])
+        for k in new["detail"]:
+            if k not in have["detail"]:
+                added_keys[k] += 1
+        if have["score"] is None and score is not None:
+            said["rows that are there and get their first score"] += 1
+
+    by_release = collections.defaultdict(set)
+    for key in table["rows"]:
+        by_release[key[:2]].add(key)
+    left_behind = collections.Counter()
+    for key, new in sorted(send["releases"].items()):
+        have = table["releases"].get(key)
+        if have is None:
+            said[f"releases that are new: {new['status']}"] += 1
+            continue
+        was, now = have["status"], new["status"]
+        if was in VERDICTS:
+            if now in db.NOT_COMPARED:
+                listed["a verdict the table keeps (rule B)"].append(key)
+                continue
+            if now in VERDICTS and (now != was or new["n_changes"]
+                                    != have["n_changes"]):
+                stop("verdict_would_change", f"the table holds {was} with "
+                     f"{have['n_changes']} change(s), the run {now} with "
+                     f"{new['n_changes']}", *key)
+                continue
+            if (now in VERDICTS and have["version_from"] is not None
+                    and have["version_from"] != new["version_from"]):
+                # Another one, or none: the load writes the column with
+                # the verdict, also as empty.
+                stop("older_version_would_change", "the table says the "
+                     f"release was compared with {have['version_from']}, "
+                     + (f"the run with {new['version_from']}"
+                        if new["version_from"] is not None else
+                        "the run does not say with what"), *key)
+                continue
+            if now in VERDICTS:
+                behind = [k for k in by_release.get(key, ())
+                          if k not in send["rows"]]
+                if behind and key in data["releases"]:
+                    stop("rows_left_behind", f"{len(behind)} row(s) the "
+                         "table has under this release are not found by "
+                         "the run", *key)
+                elif behind:
+                    left_behind[key] = len(behind)
+                said["releases with a verdict, the same"] += 1
+            else:
+                listed[f"{was} in the table, {now} in the run"].append(key)
+        elif was in NO_VERDICT:
+            if now == "analysed":
+                if key in accepted:
+                    listed[f"{was} in the table, now with rows, reviewed"
+                           ].append(key)
+                else:
+                    stop("first_rows", f"the table holds {was}, and the run "
+                         f"now finds {new['n_changes']} change(s). Not "
+                         "loaded until the release has been looked at and "
+                         "named in ml/ingest/accepted_releases.txt", *key)
+            elif was == now:
+                said[f"releases held as {was}, the same"] += 1
+            elif was == "analysis_failed" and now in ("analysed_clean",
+                                                      "no_baseline"):
+                listed["analysis_failed in the table, " + now + " in the "
+                       "run" + (", reviewed" if key in accepted else
+                                ": the load keeps analysis_failed (rule C)")
+                       ].append(key)
+            else:
+                listed[f"{was} in the table, {now} in the run"].append(key)
+        else:
+            listed[f"{was} in the table, {now} in the run"].append(key)
+
+    return {
+        "stops": stops, "counts": dict(said),
+        "detail_keys_added": dict(added_keys),
+        "detail_keys_held_to": dict(held_keys),
+        "rows_there_in_dunder_all": in_all,
+        "listed": {k: sorted(v) for k, v in sorted(listed.items())},
+        "rows_left_behind_outside_the_file": sum(left_behind.values()),
+        "releases_with_rows_left_behind": sorted(left_behind),
+        "rows_sent": len(send["rows"]),
+        "releases_sent": len(send["releases"]),
+    }
+
+
+# ----------------------------------------------------------------- printing
+
+def describe(first: dict, second: dict, show: int = 12) -> str:
+    lines = ["1. THE TABLE AGAINST THE DATA FILE",
+             f"  {first['file_rows_the_same']:,} of the data file's "
+             f"{first['file_rows']:,} rows are in the table and the same"]
+    for what, n in sorted(first["file_rows_differ"].items()):
+        lines.append(f"  {n:>6,}  differ in {what}" if what != "the row is "
+                     "not in the table" else f"  {n:>6,}  are not in the "
+                     "table")
+    for what, n in sorted(first["releases_same"].items()):
+        lines.append(f"  {n:>6,}  releases {what}")
+    if first["file_rows_without_a_score_in_the_table"]:
+        lines.append(f"  {first['file_rows_without_a_score_in_the_table']:>6,}"
+                     "  of them have no path-length score in the table "
+                     "yet; the load gives each its first")
+    for what, keys in first["releases_became"].items():
+        lines.append(f"  {len(keys):>6,}  releases {what}")
+        for k in keys[:show]:
+            lines.append(f"      {k[0]} {k[1]}")
+        if len(keys) > show:
+            lines.append(f"      ... and {len(keys) - show:,} more")
+    if first["rows_under_releases_without_a_verdict"]:
+        lines.append(f"  {first['rows_under_releases_without_a_verdict']:,} "
+                     "row(s) in the table are under "
+                     f"{len(first['releases_without_a_verdict_with_rows']):,}"
+                     " release(s) the table holds without a verdict")
+    lines.append(f"  The table holds {first['table_rows']:,} rows and "
+                 f"{first['table_releases']:,} releases: "
+                 f"{first['rows_on_releases_the_file_does_not_hold']:,} rows "
+                 f"on {first['releases_the_file_does_not_hold_with_rows']:,}"
+                 " releases the data file does not hold.")
+    lines += ["", "2. THE RUN AGAINST THE TABLE",
+              f"  the load would send {second['rows_sent']:,} rows and "
+              f"{second['releases_sent']:,} releases"]
+    for what, n in sorted(second["counts"].items()):
+        lines.append(f"  {n:>6,}  {what}")
+    if second["detail_keys_held_to"]:
+        lines.append("  each row that is there was held to the table in "
+                     + ", ".join(COLUMNS)
+                     + f" ({second['rows_there_in_dunder_all']:,} of them "
+                     "are in __all__),\n  and in every key its detail has "
+                     "in the table: " + ", ".join(
+                         f"{k} ({n:,})" for k, n in
+                         sorted(second["detail_keys_held_to"].items())))
+    if second["detail_keys_added"]:
+        lines.append("  keys the load adds to the detail of rows that are "
+                     "there: " + ", ".join(
+                         f"{k} ({n:,})" for k, n in
+                         sorted(second["detail_keys_added"].items())))
+    for what, keys in second["listed"].items():
+        lines.append(f"  {len(keys):>6,}  {what}")
+        for k in keys[:show]:
+            lines.append(f"      {k[0]} {k[1]}")
+        if len(keys) > show:
+            lines.append(f"      ... and {len(keys) - show:,} more")
+    if second["rows_left_behind_outside_the_file"]:
+        lines.append(f"  {second['rows_left_behind_outside_the_file']:,} "
+                     "row(s) on "
+                     f"{len(second['releases_with_rows_left_behind']):,} "
+                     "release(s) outside the data file would be left "
+                     "behind as superseded:\n  scripts/db_prune.py's to "
+                     "remove, with the owner's connection.")
+    stops = first["stops"] + second["stops"]
+    lines.append("")
+    if not stops:
+        lines.append("THE LOAD MAY RUN.")
+        return "\n".join(lines)
+    by = collections.Counter(s["why"] for s in stops)
+    lines.append(f"STOP: {len(stops)} reason(s) not to load ("
+                 + ", ".join(f"{n} {w}" for w, n in sorted(by.items()))
+                 + ")")
+    shown = collections.Counter()
+    for s in stops:
+        shown[s["why"]] += 1
+        if shown[s["why"]] > show:
+            continue
+        where = " ".join(x for x in (s["package"], s["version"]) if x)
+        lines.append(f"  [{s['why']}] " + (where + ": " if where else "")
+                     + s["text"])
+    for why, n in sorted(shown.items()):
+        if n > show:
+            lines.append(f"  [{why}] ... and {n - show:,} more "
+                         "(check_table.json has them all)")
+    lines.append("Nothing is to be loaded.")
+    return "\n".join(lines)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(
+        description="Check the table against the data file, and a run "
+                    "against the table, before the run is loaded. Reads "
+                    "only.")
+    ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("data"),
+                    help="the run's folder (default: data)")
+    ap.add_argument("--held", type=pathlib.Path, default=None,
+                    help="the data file the run started from (default: "
+                         "fixer/data/breakrank.sqlite)")
+    args = ap.parse_args()
+    from sqlalchemy import text
+
+    files = RunFiles(args.out)
+    held_path = BUNDLE if args.held is None else args.held
+    if not held_path.is_file():
+        sys.exit(f"--held: {held_path} is not there")
+    if not files.done.exists():
+        sys.exit(f"{files.done} is not there: no run was made in "
+                 f"{files.out}")
+    try:
+        accepted = get_accepted_releases()
+    except ValueError as e:
+        sys.exit(str(e))
+    data = cr.read_data_file(held_path)
+    send = sending(cr.read_run(files))
+
+    engine = db.connect()
+    with engine.connect() as conn:
+        # Nothing this script sends may write. The database holds it to
+        # that: a write in a read-only transaction is an error.
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        caps = db.check_schema(conn, False)
+        table = read_table(conn, caps)
+        newer = (db.given_by_newer(conn, send["known"], caps)
+                 if send["lacks"] else [])
+
+    first = table_against_file(table, data)
+    second = run_against_table(table, send, data, accepted, newer)
+    print(f"The run in {files.out}, the data file {held_path}, and the "
+          "table\n")
+    print(describe(first, second))
+    may = not (first["stops"] or second["stops"])
+    (files.out / "check_table.json").write_text(json.dumps(
+        {"may_be_loaded": may, "table_against_file": first,
+         "run_against_table": second}, indent=1, default=str) + "\n",
+        encoding="utf-8")
+    sys.exit(0 if may else 1)
+
+
+if __name__ == "__main__":
+    main()

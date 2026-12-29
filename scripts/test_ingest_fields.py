@@ -40,13 +40,17 @@ The package, pkg. Version 2.0 changes, against 1.0:
   core.maker             a function, gone; other declares a CLASS maker
   core.solo              gone; a second top-level package that 2.0
                          brings, pkg_async, declares a solo
+  core.tucked            now declared in _internal, a private module
+  core.shown             now declared in _shown, a private module, and
+                         pkg exports it (from ._shown import shown, and
+                         in __all__)
   stay                   pkg no longer re-exports it; core still has it
 
 Version 3.0 changes nothing in the API. Version 4.0 drops helper's b.
 
 What is expected:
 
-  the rows     the 24 rows of the first pair, by symbol, kind and
+  the rows     the 26 rows of the first pair, by symbol, kind and
                parameter, and the one row of the last.
   positions    griffe's index, before and after: the first parameter is
                0 and self is counted. swap: 0 and 1. helper: b 1 to 2, c
@@ -57,8 +61,10 @@ What is expected:
                the twins (two of the name before), of split (two after),
                of fixture_helper (only under tests), of maker (another
                kind), of solo (the one there is now is under another
-               top-level module), or of stay (a re-export; the object
-               did not move). No row of another kind has one.
+               top-level module), of tucked and shown (the place is a
+               private path, which nobody is to be sent to, exported or
+               not), or of stay (a re-export; the object did not move).
+               No row of another kind has one.
   the lists    one per function that has a PARAMETER_* row, nine in the
                first pair, however many of its parameters changed, each
                the whole signature before and after: name, kind (griffe's
@@ -91,11 +97,21 @@ What is expected:
                on PARAMETER_CHANGED_KIND and only griffe's five, a
                moved_to only on OBJECT_REMOVED, and a file from before
                these columns gives none of the keys and no error.
+  a long       (NOTES §44) a chain of six versions of a package with a
+  chain        dataclass: while it is compared, the two versions of the
+               pair in hand are in memory and no earlier one, at every
+               pair, and none when it is done. griffe 2.3.0 remembers
+               every dataclass it was asked about for the life of the
+               process, and with the class its whole version; the chain
+               empties what griffe remembers each time it drops a
+               version.
 """
 
 import contextlib
+import gc
 import io
 import json
+import os
 import pathlib
 import shutil
 import sys
@@ -194,6 +210,14 @@ def solo():
     return 1
 
 
+def tucked(a):
+    return a
+
+
+def shown(a):
+    return a
+
+
 def stay():
     return 1
 '''
@@ -269,7 +293,8 @@ VERSION_1 = {
 }
 
 VERSION_2 = {
-    "__init__.py": 'from .core import helper\n\n__all__ = ["helper"]\n',
+    "__init__.py": 'from ._shown import shown\nfrom .core import helper\n\n'
+                   '__all__ = ["helper", "shown"]\n',
     "core.py": CORE_2,
     "api.py": FUNCTION.format(name="relay", args="a, b", value="a")
               + '\n\n__all__ = ["relay"]\n',
@@ -280,6 +305,8 @@ VERSION_2 = {
     "y.py": FUNCTION.format(name="split", args="x", value="x"),
     "other.py": "class maker:\n    pass\n",
     "settings.py": "LIMIT = 10\n",
+    "_internal.py": FUNCTION.format(name="tucked", args="a", value="a"),
+    "_shown.py": FUNCTION.format(name="shown", args="a", value="a"),
     "tests/__init__.py": "",
     "tests/util.py": FUNCTION.format(name="fixture_helper", args="",
                                      value=1),
@@ -344,8 +371,10 @@ ROWS_FIRST_PAIR = sorted([
     ("pkg.core.fixture_helper", GONE, ""),
     ("pkg.core.maker", GONE, ""),
     ("pkg.core.solo", GONE, ""),
+    ("pkg.core.tucked", GONE, ""),
+    ("pkg.core.shown", GONE, ""),
     ("pkg.stay", GONE, ""),
-    # 24 rows. Client inherits send from Base, and the differ folds what
+    # 26 rows. Client inherits send from Base, and the differ folds what
     # a subclass inherits into the row of the class that defines it
     # (NOTES §10.2), so send has its two rows once, above, and Client has
     # none for it.
@@ -371,6 +400,8 @@ MOVED_TO = {
     "pkg.core.fixture_helper": "",
     "pkg.core.maker": "",
     "pkg.core.solo": "",
+    "pkg.core.tucked": "",
+    "pkg.core.shown": "",
     "pkg.stay": "",
 }
 
@@ -456,7 +487,8 @@ def case_moved(rows, last):
     check("a function, a constant and a module are named where they are "
           "now; a method, a name there were two of, a name there are two "
           "of, one only the tests have, one of another kind, one that is "
-          "now under another top-level module and a re-export are not",
+          "now under another top-level module, two that are now in a "
+          "private module (one of them exported) and a re-export are not",
           {r["symbol"]: r["moved_to"] for r in rows if r["kind"] == GONE},
           MOVED_TO)
     check("no row of another kind says where anything went",
@@ -512,7 +544,7 @@ def case_runner(tmp):
     ri.download_and_extract = unpack
     cwd = pathlib.Path.cwd()
     try:
-        rows, fails, meta, rels, sigs = ri.process_package(
+        rows, fails, meta, rels, sigs, _left = ri.process_package(
             "pkg", 3, 6, 60, tmp / "run" / "sdists")
     finally:
         ri.list_releases_with_meta, ri.download_and_extract = real
@@ -769,6 +801,22 @@ def case_guards():
            ax.moved_to_of(stand_in(GONE, obj=object()), before, after)],
           ["pkg.sub.tools.gone", "", "", "", "", "", "", "", "", ""])
 
+    check("a private place is not named: a private module, a private "
+          "package further up, a private name; a dunder module is not "
+          "private, by the contract's rule; and a private place beside a "
+          "public one makes two, so neither is named",
+          [ax.moved_to_of(stand_in(GONE, obj=gone), before,
+                          {("gone", "function"): places})
+           for places in (["pkg._internal.gone"], ["pkg._vendor.tools.gone"],
+                          ["pkg.__main__.gone"],
+                          ["pkg._internal.gone", "pkg.sub.tools.gone"])]
+          + [ax.moved_to_of(
+              stand_in(GONE, obj=thing("_gone", "function",
+                                       "pkg.core._gone")),
+              {("_gone", "function"): ["pkg.core._gone"]},
+              {("_gone", "function"): ["pkg.tools._gone"]})],
+          ["", "", "pkg.__main__.gone", "", ""])
+
     def parameter(name, kind, default=None):
         return types.SimpleNamespace(
             name=name, default=default,
@@ -859,6 +907,155 @@ def case_guards():
            "griffe_kind": MOVED, "parameter": "b"})
 
 
+DATACLASS = """from dataclasses import dataclass
+
+
+@dataclass
+class Point:
+    x: int = 0
+    y: int = {y}
+"""
+
+
+def case_long_chain(tmp):
+    print("\n8. A LONG CHAIN LETS GO OF THE VERSIONS IT IS DONE WITH")
+    chain = [(f"{n}.0", write_version(tmp / "chain" / f"{n}.0", {
+        "__init__.py": "from pkg.shapes import Point\n",
+        "shapes.py": DATACLASS.format(y=n)})) for n in range(1, 7)]
+
+    def modules():
+        """griffe's loaded modules that are alive in this process."""
+        gc.collect()
+        return sum(1 for o in gc.get_objects()
+                   if type(o).__name__ == "Module"
+                   and type(o).__module__.startswith("griffe"))
+
+    def remembered():
+        """What griffe's process-wide caches hold."""
+        return sum(v.cache_info().currsize
+                   for name, m in list(sys.modules.items())
+                   if name == "griffe" or name.startswith("griffe.")
+                   for v in list(vars(m).values())
+                   if callable(getattr(v, "cache_info", None)))
+
+    ax.drop_griffe_caches()
+    before = modules()
+    one = ax.load_all_modules(chain[0][1], ["pkg"])
+    held_by_griffe = remembered()
+    del one
+    still = modules() - before
+    ax.drop_griffe_caches()
+    check("griffe remembers a loaded version's dataclass after the "
+          "version is dropped, and with it the version's two modules; "
+          "once what griffe remembers is emptied, they are gone",
+          (held_by_griffe > 0, still, remembered(), modules() - before),
+          (True, 2, 0, 0))
+
+    alive, rows = [], []
+    for _vf, _vt, found in ax.diff_series("pkg", chain):
+        alive.append(modules() - before)
+        rows.append([(r["symbol"], r["kind"]) for r in found])
+    check("six versions, five pairs: at every pair the two versions in "
+          "hand are in memory, four modules, and no earlier one",
+          alive, [4, 4, 4, 4, 4])
+    check("when the chain is done none is, and griffe remembers nothing",
+          (modules() - before, remembered()), (0, 0))
+    # griffe 2.2.0 and 2.3.0 also give a row for the attribute's value
+    # (pkg.shapes.Point.y, ATTRIBUTE_CHANGED_VALUE); griffe 2.5.0 does
+    # not. One reason more for the pin (NOTES §44); this test runs under
+    # all three, so it asks for the row they share.
+    check("and each pair gave the row for the default of the parameter "
+          "the dataclass makes of its attribute",
+          [("pkg.shapes.Point.__init__", "PARAMETER_CHANGED_DEFAULT") in found
+           for found in rows], [True] * 5)
+
+
+# `ordpkg`: a function with two overloads in a stub file. In 1.0 its
+# body is in api.py. In 2.0 the body has moved to impl.py and api.py
+# imports it back under the same name, so `ordpkg.api.run` is there as
+# before: nothing a caller wrote breaks.
+ORDER_STUB = ("from typing import overload\n\n\n"
+              "@overload\ndef run(x: int) -> int: ...\n"
+              "@overload\ndef run(x: str) -> str: ...\n")
+ORDER_VERSIONS = {
+    "1.0": {"__init__.py": "", "api.py": "def run(x):\n    return x\n",
+            "api.pyi": ORDER_STUB,
+            "impl.py": "def helper():\n    return 1\n"},
+    "2.0": {"__init__.py": "",
+            "api.py": "from ordpkg.impl import run_impl as run\n",
+            "api.pyi": ORDER_STUB,
+            "impl.py": "def helper():\n    return 1\n\n\n"
+                       "def run_impl(x):\n    return x\n"},
+}
+
+
+def case_order(tmp):
+    print("\n9. ONE PACKAGE'S FILES ARE READ IN ONE ORDER ON EVERY DISK")
+    P = pathlib.Path
+    found = [(("zeta",), P("p/zeta.py")), (("sub", "b"), P("p/sub/b.py")),
+             (("mid",), P("p/mid.pyi")), (("sub",), P("p/sub/__init__.pyi")),
+             (("alpha",), P("p/alpha.py")), (("sub", "a"), P("p/sub/a.pyi")),
+             (("mid",), P("p/mid.py")), (("sub",), P("p/sub/__init__.py")),
+             (("sub", "a"), P("p/sub/a.py")), (("Beta",), P("p/Beta.py")),
+             (("mid",), P("p/mid/__init__.py"))]
+    want = ["p/Beta.py", "p/alpha.py", "p/mid.py", "p/mid/__init__.py",
+            "p/sub/__init__.py", "p/zeta.py", "p/mid.pyi",
+            "p/sub/__init__.pyi", "p/sub/a.py", "p/sub/b.py", "p/sub/a.pyi"]
+    check("the order: level by level, on each level the modules by name "
+          "and after them the stub files by name; a module and a folder "
+          "of one name by their paths",
+          [path.as_posix() for _, path in ax.load_order(found)], want)
+    check("whatever order they are listed in",
+          [[path.as_posix() for _, path in ax.load_order(listed)]
+           for listed in (found[::-1], sorted(found, key=str))],
+          [want, want])
+
+    # The disk's order, stood in for: griffe's finder walks the folder
+    # with os.walk, and here os.walk lists every folder by name, or by
+    # name backwards.
+    paths = {}
+    for label, files in ORDER_VERSIONS.items():
+        root = tmp / "order" / label
+        (root / "ordpkg").mkdir(parents=True)
+        for name, body in files.items():
+            (root / "ordpkg" / name).write_text(body)
+        paths[label] = root
+    real_walk = os.walk
+
+    def walk_as(backwards):
+        def walk(top, *args, **kw):
+            for root, dirs, names in real_walk(top, *args, **kw):
+                dirs.sort(reverse=backwards)
+                names.sort(reverse=backwards)
+                yield root, dirs, names
+        return walk
+
+    read, rows = {}, {}
+    try:
+        for disk, backwards in (("by name", False), ("backwards", True)):
+            os.walk = walk_as(backwards)
+            col = ax.load_all_modules(paths["2.0"], ["ordpkg"])
+            read[disk] = [P(f).name for f in col["ordpkg"].lines_collection.keys()]
+            rows[disk] = [
+                [(r["symbol"], r["kind"]) for r in found_rows]
+                for _vf, _vt, found_rows in ax.diff_series(
+                    "ordpkg", [(v, paths[v]) for v in ("1.0", "2.0")])]
+    finally:
+        os.walk = real_walk
+    check("the files of ordpkg 2.0 as griffe read them, on a disk that "
+          "lists by name and on one that lists backwards: the package, "
+          "its two modules by name, then the stub file",
+          read, {disk: ["__init__.py", "api.py", "impl.py", "api.pyi"]
+                 for disk in ("by name", "backwards")})
+    check("a function whose body moves to another module and is imported "
+          "back under its name, with overloads in a stub file: no row, "
+          "on either disk. Read by name alone (api.py, api.pyi, impl.py) "
+          "griffe 2.3.0 cannot follow the import when it joins the stub, "
+          "leaves the stub in the module's place, and the function reads "
+          "as removed",
+          rows, {"by name": [[]], "backwards": [[]]})
+
+
 def main() -> None:
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="breakrank-fields-"))
     try:
@@ -881,6 +1078,8 @@ def main() -> None:
         _changes, signatures, fake, sent = case_loader(out)
         case_signature_rows(signatures, fake, sent)
         case_guards()
+        case_long_chain(tmp)
+        case_order(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

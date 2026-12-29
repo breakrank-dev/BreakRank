@@ -164,6 +164,10 @@ More in [docs/design.md](docs/design.md) and the [decision log](docs/decisions.m
 - Python only, for now.
 - 149 of the 500 packages failed in the ingest for lack of memory, and the
   usage scan covers the latest release of about 1,500 packages only.
+- A release for an older line, published under a lower version than the
+  newest one in the data, is not analysed: pydantic 1.10.27 came out when
+  the data already had 2.13.5. The run that updates the data lists them; on
+  28 December 2026 there were 68, of 13 of the 500 packages.
 - The ranking figures are measured on releases before 28 July 2026. Later
   releases are held back for one final evaluation, so no figure on unseen
   data is given yet.
@@ -192,6 +196,7 @@ has that date.
 - A separate exit code for unreadable files.
 - Nightly data updates, with a "data updated on" date on the site.
 - A catch-up run for the packages that failed in the ingest.
+- Releases for older lines, published under a lower version than the newest one in the data (see Limitations).
 - The GitHub Action downloading fresh data from a release asset.
 - Later: GitHub Marketplace listing, more than 500 packages, lock-file support and an always-on API.
 

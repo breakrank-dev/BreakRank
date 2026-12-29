@@ -103,6 +103,37 @@ def get_fixed_packages(limit: int | None = None) -> list[dict]:
     return [{"name": n, "rank": i + 1} for i, n in enumerate(names[:limit])]
 
 
+# The releases looked at by hand. The file's own first lines say what
+# for.
+ACCEPTED_LIST = pathlib.Path(__file__).with_name("accepted_releases.txt")
+
+
+def get_accepted_releases(path: pathlib.Path | None = None
+                          ) -> set[tuple[str, str]]:
+    """
+    The (package, version) pairs of the reviewed list kept in the
+    repository (NOTES §44): the releases for which a run's finding is
+    taken although the dataset holds them without a verdict.
+
+    A line that is not a package and a version is an error, with the
+    line's number: a list that is half read would let a release through
+    or hold one back, and nobody would see which.
+    """
+    path = ACCEPTED_LIST if path is None else pathlib.Path(path)
+    found = set()
+    for number, line in enumerate(
+            path.read_text(encoding="utf-8").splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) != 2:
+            raise ValueError(f"{path.name}, line {number}: a package and a "
+                             f"version are expected, and this is {line!r}")
+        found.add((parts[0], parts[1]))
+    return found
+
+
 if __name__ == "__main__":
     packages = get_top_packages(2000)
 

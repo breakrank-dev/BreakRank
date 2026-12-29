@@ -13444,3 +13444,1334 @@ by that machine's clock.
 
 macOS 27.0.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
 database was used, and no ingest was run on that machine.
+
+## 44. A run that starts from the published data (26 to 28 Dec)
+
+§42 prepared the ingest for runs on another machine and §43 kept four
+things it had dropped. Both were for one run: the catch-up. It analyses
+again every release the dataset holds, so that the new fields are there
+for the whole history, and after them every release that has come out
+since 19 Sep, the dataset's last day, for all 500 packages of the list.
+After it, a run every night takes only what is new. This section is the
+ingest and the loader for those two runs, and the two checks that stand
+between a run and the table.
+
+The rules were agreed between the two sides on 26 Dec, before the code.
+In short: the catch-up is made with griffe 2.3.0 and Python 3.12, what
+the data file was made with; a held release is analysed again in the
+chain it was in, and every newer release follows; nothing the dataset
+holds may come out different, only added keys may; what the run finds
+for a release the dataset holds without a verdict is taken only in the
+cases listed in 44.3; a held release that cannot be had keeps its rows
+and its status, and more than 5% of them stops the run; the load is
+made by a role that can add and update and cannot delete. One rule more,
+rule D of 44.5, was asked for by the API side on 27 Dec. On 28 Dec it
+answered the questions this section had left: the list of releases a run
+does not pick up (44.1), a run with the files backwards (44.14), three
+corrections by hand (44.15), and the terms of the hand-check of moved_to
+(44.16) come from there. Its question what becomes of a new release that
+fails to download changed the code (44.2).
+
+Written and tried on Linux from 26 to 28 Dec: 2 cores, 8 GB, Python
+3.12.3, griffe 2.3.0, pandas 3.0.5, and a PostgreSQL 16.16 on the same
+machine. PyPI's answers are those of 26 Dec, 21:39 IST, where nothing
+else is said. What was run on the first machine is 44.19.
+
+Three trials of all 500 were stopped before their end, each by what it
+found: memory and time (44.6), the disk (44.8), the order a package's
+files are read in (44.9). The fourth ran through (44.12).
+
+### 44.1 Which releases a run takes
+
+`download.plan_releases` chooses them, from what the data file holds of
+a package (version and status) and what PyPI lists today.
+
+**A package the dataset holds.** Its held releases that were in a chain
+(analysed, analysed_clean, analysis_failed, no_baseline, unknown), in
+version order, and after them every release with a higher version than
+the newest of them that the lister takes today. A release held as
+yanked or as having no source was never in a chain and is not in this
+one.
+
+That the held releases, in version order, are the chain the dataset was
+made from was not assumed. In the data file every one of the 1,141
+analysed releases was compared with the release before it in that order
+(`version_from` is that release, 1,141 of 1,141). The first release of
+a chain is held as no_baseline (177 packages), unknown (168) or
+analysis_failed (4), never with a verdict. Ten packages have a chain
+that is not in date order (a fix for an older line published later), so
+the order is the version's, not the date's.
+
+**Newer is by version.** A release published after 19 Sep under a lower
+version than the newest held one is not picked up: pydantic 1.10.27,
+where the dataset holds 2.13.5. Put between two held releases it would
+change what the later one is compared with, and a held row would
+change. The two sides agreed on 28 Dec to leave these out for now, if
+the run lists them. It does, since that day: packages.csv has them by
+version in a new column, `not_picked_up`, the run prints them at its
+end, and `check_run.py` lists them. For a package the dataset holds they
+are the releases that came out on the dataset's last day or later, are
+lower than the newest held one, and are not held; for one it does not
+hold, those that came out after that day and are lower than the newest
+of its window. On 28 Dec that was 68 releases of 13 packages, as many as
+were counted on 26 Dec:
+
+| held in the dataset | | not held | |
+|---|---|---|---|
+| litellm | 8 | fastmcp | 10 |
+| pydantic-ai-slim, pydantic-graph | 6 each | fastmcp-slim | 10 |
+| grpcio-status, grpcio-tools, xxhash | 5 each | grpcio-health-checking | 5 |
+| grpcio | 2 | uuid-utils | 3 |
+| pydantic (1.10.27) | 1 | dbt-core | 2 |
+
+A run names what came out since the last day of the data it starts
+from, not every such release there ever was. So it is the catch-up's
+packages.csv that has these 68. The README has the limit in its list,
+and the roadmap the way out of it.
+
+**A held release is asked for by its version**, not through the lister's
+filter: a pre-release that was analysed when the package had nothing
+else is analysed again, though the lister would skip it now. A version
+PyPI spells another way (1.0 held, 1.0.0 listed) is found, and keeps
+the dataset's spelling.
+
+**A held release that cannot be had today** (PyPI no longer lists it,
+its source distribution is yanked, or it has none) stays in the chain
+with no address. The chain breaks there, as it does at a download that
+fails: the release after it is not compared with the one before it, a
+pair that never existed.
+
+**A package the dataset does not hold**: the last six releases that
+were there on 19 Sep, the window an ingest of that day would have
+taken, and every release with a higher version. If nothing was there on
+that day, the last six.
+
+**With --new-only** the chain starts at the newest held release, which
+is then only the baseline for what came after it. Nothing older is
+looked at.
+
+The lister for a run without the dataset is unchanged: its filter was
+moved into a function of its own, and on PyPI's answers for all 500
+packages, with windows of 6 and of 15, the old and the new lister gave
+the same result 1,000 times of 1,000.
+
+What a catch-up would take, counted on those answers (no download):
+
+| | |
+|---|---|
+| packages with held releases in a chain | 349 |
+| their held releases | 3,143 |
+| of those, to be had today | 3,143 |
+| their newer releases | 1,833 |
+| packages not held | 151 |
+| their releases (window and newer) | 1,473 |
+| releases in all | 6,449 |
+| pairs | 5,953 |
+
+Not one held release is gone, yanked or without source. The most new
+releases: litellm 127, openai 75, fastcore 71, boto3 64, botocore 64,
+fastapi 64. Of the pairs, 2,794 end on a held release, and the data
+file compared 2,672: 122 held releases have no verdict today though a
+release stands before them in their chain (64 unknown, each after an
+analysed release; 57 analysis_failed; 1 no_baseline), and a catch-up
+compares them for the first time.
+
+### 44.2 What a run writes for a held release
+
+    python ml/ingest/run_ingest.py --packages 500 --catchup --workers 4
+    python ml/ingest/run_ingest.py --packages 500 --new-only --held latest.sqlite
+
+`--held` names the data file; without it, it is the one in the
+repository. Both options refuse to start unless griffe is 2.3.0 and
+Python is 3.12 (`unpinned`), and requirements.txt pins that griffe; a
+test keeps the two numbers the same.
+
+**A held release gets a row in releases.csv only when the run has a
+result for it.** A load writes what releases.csv says. So a held
+release the run could not analyse again gets no row, and the table goes
+on saying what it said. Until now a release whose download failed was
+written analysis_failed, and the first release of a segment
+no_baseline, whatever stood before.
+
+| what happened to a held release | releases.csv | held_left.csv |
+|---|---|---|
+| compared | analysed or analysed_clean | |
+| first of its segment, held without a verdict | no_baseline | |
+| first of its segment, held with a verdict | | no_predecessor |
+| the comparison raised | | griffe |
+| the download failed | | download_failed |
+| PyPI no longer has it | | not_listed, yanked, no_sdist |
+| no release beside it could be had | | alone |
+| the package: no module, list unread | | no_module, list_releases |
+| the package: timed out, killed twice, broke the pipeline, left out on a Mac | | timeout, killed, pipeline, skipped |
+| on the reviewed list, and held with a verdict (44.11) | | reviewed |
+
+held_left.csv is new, written by a catch-up only: package, version,
+what the dataset holds it as, the reason, the error's text. Every held
+release of a finished package is in one of the two files, never in
+both and never in neither.
+
+**A new release that fails** is one of two things (since 28 Dec; the API
+side had asked whether a new release that fails to download is tried
+again the next night, or stored as failed and skipped):
+
+| what happened to a new release | written | tried again |
+|---|---|---|
+| its file did not come, after three tries | nothing, for it and for every release after it | the next run |
+| the package's process ran out of time, was killed or broke, or PyPI's list did not come | nothing, for the whole package | the next run |
+| its file came and cannot be unpacked, or holds no module, or the comparison raises | analysis_failed | no |
+
+Until that day the first line was analysis_failed too, and the answer
+would have been "stored as failed and skipped". A release written as
+analysis_failed is held from then on: the next night starts at it, never
+looks at it again, and has nothing to compare its successor with
+(`no_baseline`). One evening of a bad line would have cost two verdicts
+for good. Now such a release leaves only its row in failures.csv (stage
+`download`), which says how many releases wait: it and everything after
+it, because a run never looks below the newest release it holds, so a
+later one written tonight would hide it for ever. The same when it is
+the release before that did not come, the newest held one: what is new
+waits rather than being written with no baseline. The next run starts
+from the same place. A release that fails every night holds its package
+up until somebody looks, and is in failures.csv every night.
+
+The other kind is not tried again on purpose: the same file gives the
+same result. A run without the dataset has no next run, and writes
+analysis_failed as before.
+
+With --new-only a held release is never analysed again and never gets a
+row. If PyPI no longer lists the baseline, that is one row in
+failures.csv (stage `baseline`), and the first release after it has no
+baseline. A night on which nothing came out for a package downloads
+nothing and is no failure.
+
+**run.json** says how a run was started: the option, the data file's
+name and sha256, its last day, the number of packages, griffe, Python,
+and the lines of the reviewed list the run read (44.11). A folder is
+carried on only the way it was begun: packages that are done are not
+done again, so a folder begun without the dataset and carried on with
+--catchup would hold both kinds side by side, and nothing in its files
+would say which.
+
+`process_package` returns six lists now, the sixth the held releases
+left; the child is given what the dataset holds of its package, and of
+no other, in a file of its own.
+
+### 44.3 The check without the database
+
+    python scripts/check_run.py            exit 0: may be loaded, 1: not
+
+It turns the run's files into the records a data file would hold, with
+the data file's own builder, and holds every held release against the
+published file.
+
+| held as | the run finds | then |
+|---|---|---|
+| analysed | the same rows | the same |
+| | other rows, or none | stop |
+| analysed_clean | nothing changed | the same |
+| | rows | stop |
+| either of the two | nothing: on the reviewed list, left alone by the run | kept as held, and named (44.11) |
+| no_baseline | no_baseline | the same |
+| | compared, nothing changed | listed |
+| | compared, rows | stop unless reviewed |
+| unknown | no_baseline, or compared and clean | listed |
+| | compared, rows | stop unless reviewed |
+| analysis_failed | no_baseline, or compared and clean | listed; the load keeps analysis_failed unless reviewed |
+| | compared, rows | stop unless reviewed |
+| any | not analysed again | listed with its reason |
+
+The same rows: every row of the release, on every column the data file
+has for a change but its two usage counts, which a run does not make.
+The release's date too. Reviewed: a line in
+ml/ingest/accepted_releases.txt, a package and a version, added after
+both sides have looked. The list was empty until 28 Dec and holds the
+22 releases of 44.12 now. What a line means for a release held with a
+verdict is 44.11. That a release held as no_baseline stops the run when
+it comes out with rows was this side's addition to the rules of 26 Dec;
+the API side agreed to it on 28 Dec.
+
+Of the releases not analysed again, those that could not be had are
+counted (not_listed, no_sdist, download_failed, list_releases, timeout,
+killed, pipeline, skipped), and more than 5% of the held releases stops
+the run: 158 of 3,143. Not counted: a release yanked since, which says
+nothing about the run; the releases beside a missing one
+(no_predecessor, alone); and a release held as analysis_failed, which
+is as it was whatever the reason. A release held with a verdict whose
+comparison raises now, or whose package has no module now, stops the
+run: that is not the network.
+
+The run itself is checked first: started with --catchup from this data
+file, with the pinned griffe and Python; every package done; every
+package of the data file among them (`--partial` judges a run on fewer);
+its two files in agreement; every held release in exactly one of the
+two files. For a --new-only run the check is that no held release is in
+its files at all. check_run.json has every list in full.
+
+### 44.4 The check against the table
+
+    python scripts/check_table.py          exit 0: the load may run, 1: not
+
+In the job that loads, before the load. It reads only, in a
+transaction opened read-only, so the database itself refuses a write.
+
+**The table against the data file.** Every row of the file is in the
+table and the same on what both have: message, is_private, module
+depth, inherited_by, path length's score, and the export paths and the
+older version once the table has them. The file's user_count is the
+table's usage_index count of the symbol, 0 where it has none, and its
+alias_user_count the most over the symbol and its export paths. A
+release the file holds with a verdict has that verdict, that count,
+that date, and no other row.
+
+The table holds more than the file, and that stops nothing. It is the
+union of every run: rows on releases the file does not hold (the
+aged-out rows of §8), and a verdict, with its rows, on a release the
+file did not compare. The first release of a package's window is
+no_baseline in the file, and the table keeps the verdict an earlier run
+made of it when the window began earlier (rule B, §33.9). The first
+version of this check stopped on such a release; it was written
+against a table built from the data file alone, which has none. Both
+kinds are counted and listed. So is a row with no score in the table
+yet: the load gives it its first. And so the check still passes after
+a catch-up has been loaded.
+
+**The run against the table.** What the load would send is built by the
+loader's own functions. A row that is there has to be the same in every
+typed column (in_dunder_all and is_top_level among them, which the data
+file does not have), and every key of its detail has to be in the new
+detail with the same value (the deprecation keys among them). Only
+added keys may differ. A score that is there stays what it is. A
+verdict keeps its status, its count and its older version, which the
+run may not leave out either (the first version of this check let that
+pass; found on 27 Dec, with rule D). Files the loader would refuse by
+rule D (44.5) stop here first. A release the table holds without a
+verdict that now comes with rows stops the load unless it is reviewed.
+Rows the table has under a compared release that the run does not send
+stop the load on a release of the data file; on any other they are
+counted, and are db_prune's to remove, by hand, with the owner's
+connection.
+
+### 44.5 The loader: add and update only, and rules C and D
+
+    python ml/db.py --no-usage --path-scores
+
+`--no-usage` leaves usage_index alone; usage.csv need not be there.
+`--path-scores` writes path length's score for the rows of this load.
+`--scores` reads data/features.csv, which a run that only adds releases
+does not have, and replaces a version's scores whole, with a DELETE.
+The score needs neither: it is minus the public depth, the fewer of the
+module depth and the depth of the shortest export path, and both are in
+changes.csv (`path_score_map`; a test holds it against the scores
+scripts/build_bundle.py gives the same rows). The scores go under the
+model_run row `path-length`, which has to be there, since its numbers
+are measured ones and this run measures nothing. A score that is there
+and the same is not written again. No statement of such a load
+deletes.
+
+**Rule C.** A release the table holds as analysis_failed, with no rows,
+is not made analysed_clean or no_baseline by today's files: it stays
+analysis_failed until it is named in accepted_releases.txt. sniffio
+1.0.0 came out clean where it had to fail (42.2), and a wrong "nothing
+broke" is the worst thing the site can show. Nothing of the file's
+finding is written for a release that is kept. It holds in every load,
+not only this one.
+
+**Rule D.** 43.9 showed what a load of files from before 26 Dec does to
+a table that a newer run has been loaded into: the two positions leave
+the rows of moved parameters, the older version leaves the clean
+releases, and the load ends like any other. Not to do it was left to
+people to remember. The API side asked on 27 Dec that the loader refuse
+it by itself, for example when the files lack the new columns and the
+table has version_from filled. It does now, in every load. When
+releases.csv has no version_from, or changes.csv no old_position and
+new_position (a file is written with its whole header, so a missing
+column was never written), the loader asks the table for three things
+before it sends anything, and each is enough to stop:
+
+- a release these files call clean, without saying what it was compared
+  with, where the table says it;
+- a row with a moved parameter's positions;
+- a parameter list.
+
+version_from filled is no sign by itself. changes.csv has always named
+the older side, so a load of older files fills the column too, for
+every release with changes: 1,141 with September's files (44.13). By
+that sign the second load of the same files would be refused, and every
+load has to be safe to repeat. The three things above cannot come from
+an older file. So older files are loaded into a table that has only
+ever had older files, as often as wanted, and not after the first newer
+run. That holds for the frozen dataset on the first machine too: once
+the catch-up is loaded, it can no longer be, which is what the rule is
+for. The dry run says of such files that a table may refuse them.
+
+A run in which nothing broke has a releases.csv and no changes.csv (a
+file is written with its first row); the loader now loads its
+releases. A run that analysed no release at all is said to have
+nothing to load, and no database is asked.
+
+### 44.6 What the first full trial found: memory and time
+
+The first trial of all 500 was stopped at 96 packages, after 18
+minutes: the kernel had killed litellm's process at 4.7 GB.
+
+**Memory.** griffe 2.3.0 remembers, for every class it was ever asked
+about, what its dataclasses extension worked out for it
+(`functools.cache` on a function that takes the class). The class is
+the key, so it is never freed, and with it its module, its package and
+the whole loaded version. A package with one dataclass kept every
+version of its chain in memory to the end. Over six versions nobody
+saw it. A catch-up makes a chain of every release since: 136 of
+litellm.
+
+Found by loading versions one after the other and counting what was
+alive: of idna (no dataclass) nothing stayed, of litellm everything
+did, 147,000 names and 56,000 parameters a version. The memory of one
+process, after each of the five pairs of six litellm versions:
+
+| | after pair 1 | 2 | 3 | 4 | 5 | peak of the package |
+|---|---|---|---|---|---|---|
+| before | 382 MB | 516 | 650 | 796 | 942 | 1,172 MB |
+| after | 382 MB | 405 | 391 | 401 | 414 | 612 MB |
+
+The change: `diff_series` empties what griffe remembers each time it
+drops a version (`drop_griffe_caches`). Not by the function's name,
+which is griffe's own and private: by looking, in every griffe module
+that is loaded, for anything that can be cleared. A cache only saves
+work, so no row changes: fastapi's 74 releases gave the same 242 rows,
+the same releases and the same lists before and after (one digest).
+Forcing a collection after every pair as well was tried and left out:
+it changed the peak by 3 MB and cost a quarter more time on fastapi
+(about 100 s against 76 to 88 s).
+
+The test for it found one thing more. On a dataclass attribute whose
+default changes, griffe 2.2.0 and 2.3.0 give two rows (the attribute's
+value, and the default of the parameter the dataclass makes of it) and
+griffe 2.5.0 gives the second only. So with another griffe a held row
+does come out otherwise, which is what the pin is for.
+
+**Time.** Six litellm versions take 95 to 100 seconds, some 16 seconds
+a version, so 136 take about 37 minutes, and the limit per package was
+30. That limit was set for a window of six releases (the note in
+`process_package`). It is now for one window: a chain longer than
+`--versions` gets as many limits as it has windows, a begun one
+counting as whole (`limit_for`: 7 releases two limits, 136 twenty-
+three). The child sets its alarm again once it knows its chain, and
+tells the run that started it, which would otherwise kill it at the
+first limit. A run without the dataset never has a longer chain, and
+nothing changes for it.
+
+### 44.7 A hard kill, two runs in one folder, a message with a folder in it
+
+Three things 42.2 and 42.4 left for this part.
+
+**Rows written twice.** A package's rows are appended to the run's
+files and then its name to done.txt. A run that is killed outright in
+between leaves the rows without the name, the rerun does the package
+again, and its rows are in the files twice. Killed in the middle of a
+row it leaves half a line, and the next row is joined to it. So after
+every package the run writes down how long each of its files is
+(written.json, put in place whole), done.txt among them, and a rerun
+cuts every file back to that length before it reads done.txt
+(`cut_back`). Whatever was written later goes: at most one package's
+rows, and its name if the kill came after the name and before the
+lengths. A file that was not there at the last finished package is
+removed, since its header comes with its first row. A file that is
+shorter than written down was changed by something else (a name taken
+out of done.txt by hand, with its rows still in the other files), and
+that folder is refused. A folder with no written.json is carried on as
+before.
+
+**One run at a time in a folder** (run.lock, held with flock for the
+life of the process). A second run is refused while the first is
+alive, before `--restart` deletes anything. A run that is killed lets
+go of the lock by ending; the file that stays says nothing by being
+there.
+
+**A failure's message without the machine's folders.** The folder the
+source was unpacked into is written data/sdists, as in a row's
+explanation since 42.1, the repository's folder `<repository>`, the
+home folder `~` (`local_free`). The same failure gives the same row
+wherever the run was made.
+
+### 44.8 A long chain does not fit a disk: one window at a time
+
+The second trial of all 500 was stopped by hand at 275 packages, for
+this. A run kept every release of a package's chain unpacked until the
+package was done. For six releases that is nothing. litellm's 137
+releases unpack to 156 MB each (7,332 files), 21 GB at once; botocore's
+74 to 158 MB each, 11.7 GB. The machine of these trials had some 60 GB
+free and took it. The machine the catch-up is for has 14 GB in all
+(GitHub's standard runner for a public repository: 4 cores, 16 GB of
+memory, 14 GB of disk).
+
+Stages 2 to 4 of `process_package` now go through a chain one window at
+a time, a window being `--versions` releases: fetch the window, find
+its module, compare, delete, and only then fetch the next. The last
+release of a window stays unpacked, as the release the next window's
+first is compared with. On disk at any moment: one window and one
+release.
+
+What a window decides for itself: which module the package is imported
+by (looked for in the window's newest release, as before in the run's
+newest), and so a window whose newest release has no module is left,
+and the windows before and after it are compared. What goes on across
+windows: the pair at the border, and the count of earlier breakages in
+a module (`diff_series` takes the count so far and adds to it). A
+release that is alone at a window's end is not judged there; the next
+window may still give it a neighbour. A run without the dataset has
+one window, and for it nothing changes.
+
+That the windows change no result:
+
+- In the test, the six releases of a small package with every one of
+  the 63 ways their downloads can fail, each with windows of two, three
+  and four: the same releases, rows, left rows and failures as with one
+  window of six, 189 times of 189. With a window of two at most three
+  versions are unpacked at once, with three at most four.
+- fastapi's 74 releases, 13 windows: the same digest over its rows,
+  releases, lists and left rows as before the change (242 rows).
+- The third trial (by windows) and the second (all at once) on the 96
+  packages both had finished when the third was stopped: 6,404 rows,
+  1,616 releases, 779 lists and 11 left rows, each package's the same
+  and in the same order. boto3, botocore and fastapi are among them,
+  with 74 releases each.
+
+In the third trial the run's folder was 739 MB while litellm and openai
+were both being worked on. What the final trial measured is in 44.12.
+
+### 44.9 The order a package's files are read in
+
+`check_run.py` on the 275 packages of the second trial stopped on 17
+held releases of 10 packages: their rows had come out another way than
+the data file holds them. Six were fonttools (44.10). The others were
+one or three releases each of matplotlib, more-itertools, oauthlib,
+pygments, rapidfuzz, redis, ruamel-yaml, sglang and sqlalchemy, each
+with rows more, rows less, or one export path different. Same griffe,
+same code as on the 44 packages of 43.7, where 3,592 of 3,592 rows had
+been the same.
+
+**It is not chance.** The first and the second trial, two runs on
+this machine, the second with the changes of 44.6, agree on every row
+of the 96 packages both finished (1,012 releases with rows).
+
+**It is the order of the files.** griffe finds the files of a package
+with `os.walk` and sorts what it finds by depth only (its finder, read
+in 2.3.0). Within a folder the order is the disk's: by a hash of the
+names on this machine's ext4, something else on another. And what
+griffe finds depends on that order. One pair, rapidfuzz 3.11.0 ->
+3.12.1, in which no function was removed, with griffe handed the files
+in different orders:
+
+| order of the files | rows, all "object removed" |
+|---|---|
+| this machine's disk | 14 |
+| by name | 64 |
+| by name, backwards | 0 |
+| modules by name, then stub files by name | 0 |
+| the data file | 8 |
+
+Two things make the order matter.
+
+1. A change is reported once, under the first name griffe reaches the
+   object by. So a row on a re-exported object lands on whichever
+   module was read first, and with it the row's export paths
+   (more-itertools 11.0.0: the same 21 rows, one export path set or
+   empty; oauthlib 3.1.1: 32 rows, 31 of them the same and one another
+   row altogether).
+2. A stub file (.pyi) is joined to the module of the same name at the
+   moment the second of the two is read. If the module imports a name
+   from a module that has not been read yet, griffe cannot follow the
+   import then; the joining raises half way, griffe passes over the
+   error, and the stub is left standing in the module's place, without
+   its functions that have overloads. rapidfuzz 3.12.1 moved its
+   functions into another module and imports them back; read by name,
+   `Jaro.py` and `Jaro.pyi` come before `metrics_py.py`, and every such
+   function reads as removed. Looked at in the loaded tree: the module
+   `rapidfuzz.distance.Jaro` is the .pyi file and has no `distance`.
+
+**The data file was made in more than one order.** matplotlib 3.11.0
+and more-itertools 11.0.0 are held as reading by name gives them.
+oauthlib 3.1.1 and redis 8.0.0 are held as reading backwards gives
+them, and not as by name (44.12 has the count over all 500).
+rapidfuzz 3.12.1's 8 rows came out of no order that was tried. Tried
+besides those in the table: the order of the files inside the source
+archive, forwards and backwards (as by name and as backwards on these
+five pairs), and the order of the first machine's kind of disk,
+rebuilt from its published description (a hash of each name); that one
+gives the held rows of oauthlib and redis and not those of
+more-itertools or rapidfuzz, and how exact the rebuilding is was not
+checked on that machine. The rows of the dataset were made on the
+first machine and on the Linux machine of §20, and put together
+(§18.3). So no one order gives back every held row, and none was
+looked for further.
+
+**One order, on every disk** (`api_extract.load_order`). The loader's
+finder is asked for a package's files as before, and its answer is put
+in order before the loader has it: level by level, and on each level
+the modules by name and after them the stub files by name. Modules
+before stubs, so that when a stub is joined, what its module imports
+from its neighbours is there. By name within that, because some order
+has to be the one, and this one can be said in a word.
+
+Plain name order against this order, on the 29 held packages that ship
+a stub file beside a module and are small enough to run in four
+minutes (405 releases, 177 of them with rows): they differ in three
+releases. more-itertools 11.0.0 (the one export path), rapidfuzz
+3.12.1 (64 rows against 0) and rapidfuzz 4.0.0, a new release (4 rows
+against 10: six changed values in classes that plain name order does
+not see). Against the data file plain name order differs in 2 held
+releases of those packages and this order in 3. 222 and 231 seconds.
+Of the 349 packages the dataset holds in a chain, 63 ship stub files
+in their newest held release and 38 a stub beside a module of the same
+name.
+
+In the test (scripts/test_ingest_fields.py, case 9) a made-up package
+does what rapidfuzz did: a function with two overloads in a stub,
+whose body moves to another module and is imported back. `os.walk` is
+stood in for, listing every folder by name or backwards. With the
+order fixed there is no row on either disk; with it taken out, or with
+plain name order put in its place, the function reads as removed and
+the check fails.
+
+What this does not do: make griffe's finding independent of the order.
+It makes it the same everywhere. A row is still reported under the
+first name by this order.
+
+### 44.10 Lib and lib
+
+fonttools ships its package as `Lib/fontTools`. `download_and_extract`
+looked for a folder `src` or `lib` to import from. The first machine's
+disk does not tell `Lib` from `lib`, so there the folder was found and
+the rows read `fontTools.ttLib...`, as the data file holds them. On a
+disk that does tell them apart it was not found, the archive's top
+folder was taken, and the same release gave `Lib.fontTools.ttLib...`,
+a name nobody can import: all six held releases of fonttools with
+rows, every row.
+
+The folder is now looked for by its name in small letters, and the
+path returned is the folder as it is spelled. With two folders at the
+archive's top the first by name is taken, where it was whichever the
+disk listed first. After it the six releases are the same as held
+(44.12).
+
+### 44.11 Held rows that come out another way, and the reviewed list
+
+With the order fixed and `Lib` found, nine held releases of the ten
+packages of 44.9 still come out another way: more-itertools 11.0.0,
+oauthlib 3.1.1, pygments 2.21.0, rapidfuzz 3.12.1, redis 8.0.0,
+ruamel-yaml 0.19.0, and sglang 0.5.6, 0.5.7 and 0.5.10. matplotlib
+3.11.0, sqlalchemy 2.0.53 and the six of fonttools are the same as
+held now. What all 500 packages give is in 44.12.
+
+They cannot be made the same. Six of the nine come out exactly as
+held when the files are read in another order: more-itertools 11.0.0 by
+plain name order, and oauthlib 3.1.1, redis 8.0.0 and the three of
+sglang by name backwards. pygments 2.21.0 has its held rows backwards,
+with one of them worded another way. rapidfuzz 3.12.1's rows change
+with the order and its held 8 came out of none that was tried (44.9).
+ruamel-yaml 0.19.0 is held with one row on `cyaml.__yaml_lib`, a
+module name the code has not given since the rule of §9.5 for loose
+files beside a package folder (the release ships a folder `clibz` with
+an `__init__.py`): that row was made by earlier code, and griffe 2.2.0,
+2.3.0 and 2.5.0 all give none for the pair today. So a small share of
+the held releases stops the check whatever a run does, and the rule
+agreed on 26 Dec has nothing to say about them but stop.
+
+What was built for them, proposed on 27 Dec and agreed by both sides on
+28 Dec (a line only ever means that held rows stay):
+
+- **The check stops, as agreed.** Each such release is listed with the
+  rows that differ, and both sides look at it.
+- **To keep what the dataset holds, the release is named on the
+  reviewed list** (ml/ingest/accepted_releases.txt). A catch-up
+  started after that does not analyse it again: it is downloaded and
+  read as the release the next one is compared with, and its own
+  comparison is not written, not its rows, its status or its lists. It
+  is in held_left.csv with the reason `reviewed`. A load leaves it as
+  the table has it, like any release the run has no result for.
+- **The check reads the list again.** A release a run left as reviewed
+  has to be on the list still, and held with a verdict. If the list
+  has changed since, the check stops.
+- **A folder is carried on only under the list it was begun under.**
+  run.json names the lines the run read, and a folder begun under
+  other lines is refused, as one begun from another data file is.
+
+So the list has one meaning in both of its uses: nothing the dataset
+holds is changed or removed. For a release held without a verdict
+(44.3) there is nothing held to change, and the run's finding is
+taken. For a release held with one, what is held stays. To take the
+new rows in place of the held ones is a step of its own: the held rows
+have to be deleted first, which the load's role cannot do, by design.
+Like the move to a newer griffe, it is made by hand, on purpose and
+written down, and not by a run. Three of the 22 releases of 44.12 are
+to be corrected that way (44.15).
+
+The lines a run reads are those for releases held with a verdict. A
+reviewed release that cannot be downloaded keeps that reason: it is
+about PyPI, and it is counted. With --new-only the list is not read.
+
+### 44.12 The trial run of all 500 packages
+
+    python ml/ingest/run_ingest.py --packages 500 --catchup --workers 2 --out <a folder of its own>
+
+On 27 Dec, from the data file in the repository (sha256 2e282792e4bf...,
+last day 19 Sep), with PyPI as it was that night, on 2 cores with 8 GB.
+It ended with 0 after 6,223 seconds, 1 hour 44 minutes. Part of that
+time other tests ran on the same two cores, so the figure is an upper
+one for this machine. No package ran past its limit and none was
+killed. litellm's 137 releases went through in 23 windows.
+
+The run was made with the code as it stood two small changes before
+this commit's: the runner still held a condition that no input reaches
+(a reviewed release whose comparison raises was asked about twice), and
+`download_and_extract` still took a folder spelled `lib` before one
+spelled `Lib` where an archive has both. Neither changes a row of a
+run with an empty list unless an archive holds both spellings. The 17
+packages that were run again (below) were run with the code as it is,
+and their releases outside the list came out line for line as in this
+run.
+
+| what | number |
+|---|---|
+| packages | 500, 349 of them held in a chain |
+| rows in changes.csv | 61,490, in 438 packages |
+| releases compared | 5,850 |
+| first of a chain or a segment (no_baseline) | 488 |
+| failed (analysis_failed), all of them new releases | 50 |
+| seen and not analysed: pre-release 520, dev release 342, yanked 91, no source 35 | 988 |
+| parameter lists | 9,739 |
+| failures.csv | 48 rows in 21 packages: 28 comparisons that raised, 16 windows without a module, 4 packages with fewer than two releases |
+| held releases not analysed again | 64: 40 no_module, 24 griffe |
+| the run's folder at its largest, measured every 20 seconds | 1,984 MB |
+| the run's folder at the end | 86 MB |
+
+The largest packages by rows: kubernetes 16,026, sglang 5,048,
+transformers 4,693, litellm 3,544, databricks-sdk 3,397.
+
+**The check on it** (`check_run.py`, 3,143 held releases in 349
+packages):
+
+| held releases | number |
+|---|---|
+| analysed, the same rows | 1,122 |
+| analysed_clean, the same | 1,528 |
+| no_baseline, the same | 177 |
+| analysis_failed, not analysed again (40 no_module, 21 griffe) | 61 |
+| unknown, now no_baseline | 168 |
+| unknown, now compared and clean | 63 |
+| no_baseline, now compared and clean (multidict 6.4.3) | 1 |
+| unknown, the comparison raises (httplib2 0.31.0) | 1 |
+| **stop:** rows that differ | 20 |
+| **stop:** held as analysed_clean, and the comparison raises now | 2 |
+
+No held release could not be had (0 counted; the stop is above 157).
+No release held without a verdict came out with rows, so the question
+of 44.3's "stop unless reviewed" did not come up in this run. The
+releases the data file does not hold: 1,040 analysed, 2,076 clean, 143
+no_baseline, 50 failed, 54 yanked, 30 without source. 57,358 rows as a
+data file would hold them (11 more dropped as duplicates of a key).
+
+So 2,650 of the 2,672 releases the data file holds with a verdict came
+out exactly as held, on every column, and 22 did not:
+
+| release | held | the run | read another way |
+|---|---|---|---|
+| authlib 1.7.0 | 43 rows | 2 not found | as held, by name backwards |
+| debugpy 1.8.22 | 5 | 1 more | as held, backwards |
+| networkx 3.3 | 8 | 3 more | as held, backwards |
+| oauthlib 3.1.1 | 32 | 1 not found, 1 more | as held, backwards |
+| parso 0.8.6 | clean | 1 row | as held, backwards |
+| redis 8.0.0 | 134 | 1 not found | as held, backwards |
+| sglang 0.5.6, 0.5.7, 0.5.10 | 308, 923, 2,296 | 1, 1 and 3 not found | as held, backwards |
+| sympy 1.11 | 218 | 1 more | as held, backwards |
+| tokenizers 0.23.1 | 112 | 2 more | as held, backwards |
+| more-itertools 11.0.0 | 21 | one export path | as held, by plain name order |
+| pygments 2.21.0 | 149 | 1 more, 1 worded another way | backwards: the 149 rows, one of them worded another way |
+| rapidfuzz 3.12.1 | 8 | none | 0, 14 or 64 rows; never the 8 |
+| docutils 0.22 | 105 | 1 not found, 1 more | as held, in the reverse run of 44.14 |
+| jedi 0.17.1, 0.18.1, 0.20.0 | 43, 16, 15 | 1 more; 4 not found; 2 more | not as held in the orders tried |
+| cython 3.3.0 | 262 | the same rows, 4 of them worded another way | the wording is Python's (below) |
+| ruamel-yaml 0.19.0 | 1 | none | none in any order: earlier code (44.11) |
+| hf-xet 1.4.0, 1.4.1 | clean | the comparison raises | |
+
+"Read another way": the packages run again with the files read by name
+backwards, and by plain name order, and `check_run.py` on each run,
+every column. Thirteen of the twenty come out exactly as held in
+another order, twelve of them backwards: much of the dataset was made
+on a disk that lists a folder that way. Reading everything backwards
+was looked at for that reason and not taken. The dataset is not of one
+order either way, not even within a package: read backwards, sympy 1.11
+is as held and sympy 1.14.0 is not, pygments 2.18.0 is not, matplotlib
+3.11.0 and sqlalchemy 2.0.53 are not, and all four are as held in
+44.9's order. How many more there are of their kind, a full run
+backwards said the next day (44.14). What is true for each of the 22,
+looked up in the sources, is in 44.15.
+
+cython 3.3.0 is a third cause. Its four rows are on long strings of
+letters (`Cython.Compiler.Lexicon.unicode_start_ch_any` and three
+more). griffe writes a value as Python writes it, and Python writes a
+character it does not know as an escape. The held rows have U+0CF3 and
+U+11241 as escapes. Both were added in Unicode 15.0, which Python 3.12
+has (3.12.3 here: 15.0.0), so those rows were written by an earlier
+Python. One more reason for the pin on 3.12.
+
+hf-xet is a fourth. It is a Rust package, and in these releases the
+only Python file in its source archive is one test script deep inside a
+crate's folder, so that folder is what the code takes for its module.
+The crate was renamed twice (`cas_object` in 1.3.2, `xorb_object` in
+1.4.0, `xet_core_structures` from 1.4.1). The two pairs across a
+renaming have no module in common, and the comparison says so and
+raises. The dataset holds both as analysed_clean: an earlier state of
+the code gave no rows where nothing could be compared. These two held
+verdicts were never a comparison, and the package's other ones compare
+tests with tests (44.18).
+
+**With a trial list.** To see the rest of the way, the 22 releases were
+put on a list in a copy of the code (the list in the repository was
+empty then; nobody had looked at them that night). Their 17 packages
+were taken out of the run's files and run again under that list, 370
+seconds; every other package's rows are the fourth trial's. The result
+differs from the fourth trial's files in those 22 releases and in
+nothing else: 56,787 of its 61,490 rows and 9,374 of its 9,739 lists,
+the same line for line, and in held_left.csv the 22 with the reason
+`reviewed` (the two of hf-xet were there before, with the reason
+griffe). `check_run.py` on it: exit 0, the run may be loaded, 22
+releases kept as held.
+
+### 44.13 The trial on PostgreSQL
+
+On a PostgreSQL 16.16 on the same machine, with that run. A fresh
+database with the nine migrations, and a role with what such a load
+needs and no more: SELECT on the seven tables, INSERT and UPDATE on
+package, release, breakage, prediction and signature_change, USAGE on
+the three sequences of package, release and breakage.
+
+The table of September was rebuilt from the data file and loaded with
+the owner's connection: 21,452 rows with their scores, 3,204 releases,
+and the usage counts. The frozen dataset's own files are on the first
+machine only, so three columns the data file does not have were taken
+from the run's row of the same key (16,753 rows) and are defaults on
+the rows of the 22 releases the run left alone. Then the keys added
+since were taken out of every detail and version_from was emptied, as
+the table is today. Two things were put in by hand to stand for what
+the real table has and the file has not: a release the file does not
+hold, with two rows (an aged-out one), and, by the same statement, two
+rows each under two releases the file holds as no_baseline (a verdict
+an earlier run made, rule B's case).
+
+The first rebuilding was wrong in two places, and `check_table.py`
+stopped on both: 57 releases the file holds as unknown were missing
+(the real table got them from rows that are not changes, which the
+file does not hold), and one usage count was put on the wrong one of
+two export paths. Both were mistakes of the trial's table, not of the
+code, and were mended there.
+
+| step | result |
+|---|---|
+| `check_table.py` as the load role | exit 0. 21,452 of the file's 21,452 rows in the table and the same. The load would send 52,668 rows and 6,494 releases: 16,753 rows that are there, the same in every column and every key they have; 35,915 new; 2,650 releases with a verdict, the same. Keys the load adds to rows that are there: export_paths on 8,399, positions on 3,732, kinds on 555. The table was as before afterwards. |
+| `ml/db.py --dry-run --no-usage --path-scores` | exit 0, no database asked |
+| `ml/db.py --no-usage --path-scores` as the load role | exit 0 in 10 seconds. 500 packages, 6,511 releases written, version_from on 5,830, 52,668 rows sent and 57,373 in the table, 9,374 lists, 52,668 scores added or updated. |
+| the 22 reviewed releases | their release rows and their 4,699 breakage rows: the same before and after, by one hash over all of them |
+| the two releases with rows under no_baseline | written `analysed` with their two rows (rule B), and listed |
+| both again | `check_table.py` exit 0; the load exit 0, and nothing in the six tables changed (one hash over each table) |
+| DELETE as the load role | permission denied, on prediction and on breakage |
+| a write inside the check's transaction | refused by the database: read-only transaction |
+
+**Rule D, on the table that load had left** (27 Dec, midday, with the
+loader as it is in this part; the whole trial above was repeated with
+it first, and every line but the seconds was the same). September's
+files, as rebuilt, over it:
+
+| step | result |
+|---|---|
+| `ml/db.py` with the owner's connection | exit 1. It names the missing columns and what the table holds: the version 1,528 clean releases of these files were compared with, positions on 7,642 rows, 9,374 lists. The seven tables as before (one hash over each). |
+| the same as the load role, with `--no-usage --path-scores` | exit 1, the tables as before |
+| `check_table.py` on these files | exit 1: older_files, the older version of 1,528 releases, and 3,732 rows whose detail would lose the positions |
+| the loader as it was before rule D, into a copy of the database | exit 0. One of its lines says that 1,531 releases are written with no older version, none that the table had it for 1,528 of them. Positions on 3,910 rows where there had been 7,642; the older version gone from those 1,528. |
+| the run's own files again | exit 0, and nothing in the seven tables changed |
+| a fresh database, September's files twice | exit 0 both times; version_from on 1,141 releases, every one with changes |
+| the newer run over that one, then September's files a third time | exit 0, then exit 1 |
+
+What this trial is not: the real table. Its rows of September are the
+data file's, not the frozen dataset's, and its usage counts are rebuilt
+from the file's two columns.
+
+### 44.14 The same 500 packages, read backwards
+
+The API side asked on 28 Dec for one more run with the files in reverse
+order, and for the list of the releases that come out another way: "the
+ones we can't trust yet". A copy of the code of 44.12 with `load_order`
+turned round on every level (the stub files first, and the names
+backwards), and PyPI cut off at the moment the run of 44.12 had begun,
+so that both runs saw the same releases. 5,168 seconds, exit 0, the same
+500 packages, the same 5,850 releases compared, the same 48 failures.
+
+| compared releases | in all | come out another way |
+|---|---|---|
+| held with a verdict | 2,670 | 28, 15 of them among the 22 of 44.12 |
+| held without one | 64 | 0 |
+| not held | 3,116 | 41 |
+
+69 releases of 30 packages, 1.2 in a hundred. In rows it is less: of
+61,490, 94 only the fixed order finds, 83 only the reverse one, and 15
+are the same change under another name. In brackets: rows only in the
+fixed order / only backwards; "renamed" is the same change under another
+name, "lists" that only parameter lists differ. A star: one of the 22.
+
+| held | |
+|---|---|
+| attrs | 24.3.0 (0/3) |
+| authlib | 1.7.0* (0/2) |
+| cython | 3.3.0* (0/1) |
+| debugpy | 1.8.22* (1/0) |
+| docutils | 0.22* (1 renamed) |
+| gcsfs | 2026.2.0 (0/1) |
+| jedi | 0.17.1* (1/2), 0.18.0 (0/1), 0.20.0* (3/2, 1 renamed) |
+| matplotlib | 3.11.0 (1/1) |
+| networkx | 3.3* (3/0) |
+| oauthlib | 3.1.1* (1/1) |
+| parso | 0.8.6* (1/0) |
+| pygments | 2.18.0 (0/1), 2.21.0* (1/0) |
+| pyzmq | 26.2.1 (0/1) |
+| redis | 8.0.0* (0/1) |
+| sglang | 0.5.6* (0/1), 0.5.6.post1 (lists), 0.5.6.post2 (lists), 0.5.7* (0/1), 0.5.8 (lists), 0.5.9 (lists), 0.5.10* (0/3) |
+| sqlalchemy | 2.0.46 (6/0), 2.0.53 (0/1) |
+| sympy | 1.11* (1/0), 1.14.0 (5 renamed) |
+
+| not held | |
+|---|---|
+| authlib | 1.10.0 (5/3) |
+| backports-zstd | 1.9.0 (0/1) |
+| fastmcp-slim | 4.2.0 (0/1) |
+| fonttools | 4.67.0 (0/1) |
+| litellm | 1.104.0 (1/0), 1.113.0 (1/0) |
+| modal | 1.7.0 (0/1) |
+| mypy | 2.4.0 (0/2) |
+| numba | 0.68.0 (0/1) |
+| pydantic-ai-slim | 2.83.0 (0/1) |
+| pytest | 9.2.0 (0/1) |
+| python-pptx | 1.0.0 (0/2) |
+| snowflake-connector-python | 5.2.0 (lists), 5.3.0 (lists) |
+| sqlalchemy | 2.1.0 (31/7) |
+| sqlglot | 30.19.0 (1/0), 30.21.0 (14/0), 30.22.0 (0/1), 30.23.0 (0/1), 30.24.0 (0/1), 30.31.0 (0/1), 30.32.0 (1/0), 30.33.0 (1/0), 30.34.0 (1/1), 30.35.0 (0/1), 30.36.0 (5/5, 1 renamed), 30.38.0 (2/1), 30.39.0 (1/0), 30.41.0 (1/0) |
+| transformers | 5.15.0 (4/6), 5.16.0 (0/2), 5.18.0 (5 renamed), 5.19.0 (1/2, 1 renamed), 5.20.0 (1/2), 5.20.2 (1/0), 5.21.0 (0/3), 5.22.0 (1 renamed), 5.23.0 (0/2), 5.24.0 (0/5), 5.25.0 (2/4), 5.27.0 (1/1) |
+
+Two of them change their verdict: attrs 24.3.0 and backports-zstd 1.9.0
+are clean in the fixed order and have rows backwards. Held against the
+data file the reverse run is no nearer to it: 20 releases stop
+`check_run.py` instead of 22. Eleven of the 22 come out as held that way,
+docutils 0.22 among them, and nine others do not.
+
+**What the differing rows are.** Each of the 177 rows that only one run
+has was held against the two source archives, by a script that loads both
+versions and looks up the place the row names.
+
+| | only the fixed order | only backwards |
+|---|---|---|
+| the change is at the place named | 74 | 55 |
+| it is in a class that inherits from the one named | 20 | 24 |
+| the other run has it too, under one name less (modal) | | 1 |
+| there is no such change (attrs) | | 3 |
+| | 94 | 83 |
+
+So neither order makes much up, and the fixed one made up nothing here.
+What they differ in is what they miss. griffe compares each object of the
+old version once, with what stands in the new version at the first place
+it is reached by. A method that ten classes inherit is one object. If one
+of the ten now has its own with other parameters, that is found when the
+ten are reached through that one first, and not otherwise: `context` of
+pyzmq's `Socket`, the three `add_...` methods of networkx (44.15), most
+of sqlglot, whose dialects are classes of settings. "At the place named"
+is that case, seen from the class that changed: 67 of the 74 and 50 of
+the 55 are members a class had inherited and declares itself now.
+
+attrs and modal are the other cause of 44.9, stub files. Backwards the
+types of attrs' `converters.pyi` are lost, and three functions seem to
+return nothing; and modal's `TokenData` stands once in the stub and once
+in the module. In the fixed order both are joined, which is what it is
+for.
+
+**What follows for the table.** The 41 releases that are not held can be
+loaded as the fixed order gives them: what they say was found in the
+sources. That both runs agree on a release does not prove that nothing is
+missing in it; they can miss the same thing. The way out would be to
+compare each old object with every new one it stands beside, once each,
+instead of once in all. It would make the result the same in any order
+and find more, and it would change held rows, so it is not something for
+this part. That a row names the base class for a change in a class below
+it (sglang 0.5.10: `QwenImageArchConfig`, where a class got it as its new
+base) is how the ingest reports inherited members (`fold_inherited`), in
+any order. There may be more such rows than these 44: only those that
+differ by order were looked at.
+
+The parameter lists that differ (233, in sglang 195) are nearly all of
+constructors that griffe makes for dataclasses. Where several classes
+give the same row, the first one's list is kept, and it can be a class
+that inherits. That is the same question again, and it is left with it.
+
+
+### 44.15 The 22, one by one, and three corrections by hand
+
+The API side agreed on 28 Dec that a line on the reviewed list means
+only that held rows stay, and asked at the same time that not all of
+the 22 stay as they are. Each was looked up in the two source archives.
+
+| release | what differs | what the sources say | |
+|---|---|---|---|
+| hf-xet 1.4.0, 1.4.1 | held clean, the comparison raises | nothing was compared: the one folder with a Python file has another name on each side | **to be corrected** |
+| rapidfuzz 3.12.1 | 8 held removals, the run has none | nothing was removed: the stub files name all eight in both versions, and in the installed packages all eight are there and can be called | **to be corrected** |
+| authlib 1.7.0 | 2 held rows more | true: the classes `ClientMetadataClaims` got a base class whose first argument is `claims` and was `payload` | stays |
+| docutils 0.22 | one row under another class | true of both: the two LaTeX translators lost `pxunit` | stays |
+| redis 8.0.0 | 1 held row more | true: `AsyncPipeline.client` was a method and is a property | stays |
+| oauthlib 3.1.1 | 1 held row more, 1 in the run | the held one is true: `HybridGrant.add_id_token` lost `nonce`; the run's is an attribute the class now sets itself | stays |
+| sglang 0.5.6, 0.5.7, 0.5.10 | 1, 1 and 3 held rows more | defaults of dataclass fields, true; the third of 0.5.10 is a return type that is no longer written out | stays |
+| jedi 0.18.1 | 4 held rows more | three are true: `CastFunction`, `NewTypeFunction` and `TypeVarClass` got a base class with another constructor; the fourth is not a change (below) | stays |
+| ruamel-yaml 0.19.0 | 1 held row more | true, of a private name, under a module path nobody can import (44.11) | stays |
+| more-itertools 11.0.0 | one export path | the dataset is right: 10.8.0 exports `UnequalIterablesError`; the run's empty cell is wrong | stays |
+| pygments 2.21.0 | one old value, 1 row more in the run | the held row is `CudaLexer`'s change of base class, from `CLexer` to `CppLexer`; the run has the two classes' own | stays |
+| networkx 3.3 | 3 rows more in the run | true, and missing in the dataset: `PlanarEmbedding` refuses `add_edge`, `add_edges_from` and `add_weighted_edges_from` since 3.3 | stays |
+| jedi 0.17.1, 0.20.0, parso 0.8.6, debugpy 1.8.22, sympy 1.11, tokenizers 0.23.1 | 1, 2, 1, 1, 1 and 2 rows more in the run | no change for a caller: annotations added for a type checker (jedi 0.20.0, parso), a property read as a function (jedi 0.17.1), the same list built another way, a `__slots__` written out, `self` marked positional-only in a stub | stays |
+| cython 3.3.0 | four values worded another way | an earlier Python's way of writing two characters (44.12) | stays |
+
+Of the 23 held rows that the run does not find, 13 are true, 8 were
+made up by the reading order (rapidfuzz), and 2 are no change: jedi
+0.18.1's `name`, "from an attribute to a function", which is read as an
+attribute on both sides, by a property decorator of jedi's own
+(`safe_property`) that griffe does not know; and sglang 0.5.10's return
+type, `None` in one class and not written in the other. They come from
+how griffe reads a class, not from the reading order (the dataset has
+35 rows of the second kind, in 9 releases), so they were not singled
+out. Of the 14 rows that only the run has, three are real breakages the
+dataset lacks (networkx), one it has under another class (docutils),
+and the other ten a caller would hardly notice.
+
+**The corrections**, made by the API side with the owner's connection,
+after a restore point, when the catch-up has been loaded and before the
+new data file is built. The frozen data is not touched. Tried here on
+28 Dec, on a copy of the table of 44.13 as its load had left it, with
+these statements:
+
+```sql
+BEGIN;
+DELETE FROM breakage b USING release r, package p
+ WHERE b.release_id = r.id AND r.package_id = p.id
+   AND p.name = 'rapidfuzz' AND r.version = '3.12.1'
+   AND b.kind = 'OBJECT_REMOVED'
+   AND (b.symbol_path LIKE 'rapidfuzz.distance.Jaro.%'
+        OR b.symbol_path LIKE 'rapidfuzz.distance.DamerauLevenshtein.%');
+UPDATE release r SET analysis_status = 'analysed_clean', n_changes = 0
+  FROM package p
+ WHERE r.package_id = p.id AND p.name = 'rapidfuzz' AND r.version = '3.12.1'
+   AND r.analysis_status = 'analysed'
+   AND NOT EXISTS (SELECT 1 FROM breakage b WHERE b.release_id = r.id);
+UPDATE release r SET analysis_status = 'analysis_failed'
+  FROM package p
+ WHERE r.package_id = p.id AND p.name = 'hf-xet'
+   AND r.version IN ('1.4.0', '1.4.1')
+   AND r.analysis_status = 'analysed_clean' AND r.n_changes = 0
+   AND NOT EXISTS (SELECT 1 FROM breakage b WHERE b.release_id = r.id);
+COMMIT;
+```
+
+They answered DELETE 8, UPDATE 1, UPDATE 2. The eight scores went with
+their rows (the foreign key says so).
+
+| step | result |
+|---|---|
+| `check_table.py` against the published data file, before | exit 0 |
+| the same, after the corrections | exit 1, eleven reasons: three releases whose verdict differs, eight rows that are not in the table |
+| the catch-up's files loaded once more, as the load role | exit 0, nothing in the seven tables changed: the three are on the list, so the run's files do not name them |
+| a data file made from the corrected table | 57,363 changes, 6,597 releases, 500 packages |
+| `check_table.py` against that file | exit 0 |
+| a run with `--new-only` from that file, all 500 packages, on 28 Dec at 14:17 IST with one worker | exit 0 after 354 seconds. 19 new releases of 26 to 28 Dec: 5 with changes, 13 clean, 1 failed |
+| `check_run.py` and `check_table.py` on that run | exit 0, exit 0 |
+| its load, as the load role | exit 0: 22 rows, their scores and 2 parameter lists more; the three releases as they were corrected; the same load again changed nothing |
+
+So the check takes the corrections from the new data file on, and stops
+on them until then, as it should: before that file is there nothing is
+to be loaded. The order is catch-up, load, restore point, corrections,
+data file, and only then the first night.
+
+Once the new file is in use the three lines come off the list. For a
+release held as analysis_failed a line means something else, that a
+later catch-up may make it clean (rule C, 44.5).
+
+**A data file from the table** was made for this with a script that is
+not in the repository; the real one is a later part. Two things it will
+need were found on the way. The rows of the releases on the list
+(4,695) have no export paths and no older version in the table, because
+the load leaves them alone; the published data file has both, and they
+have to be taken from there. And the size.
+
+**How big the data file gets.** The trial's 57,358 changes make a file
+of 110,075,904 bytes, where today's 21,452 make 28,594,176; packed with
+gzip it is 13.5 MB, today's 3.2. GitHub does not take a file above 100
+MiB (104,857,600 bytes) into a repository, so this one cannot be
+committed as today's is. It can be a release asset. The size is not in
+the number of rows: 395 of them hold 69 of the 110 MB. A changed value
+is kept as it is written in the source, once in the message and once
+more in the old and the new value, and seven rows of ghapi are whole
+API descriptions, 1.2 to 1.4 million characters a side. They alone make
+37 MB. Whether the file needs values of that length is a question for
+the part that builds it. In the trial's database the whole of it, rows,
+scores and parameter lists, took 139 MB.
+
+### 44.16 How moved_to will be checked: what is read, and the pass mark
+
+Written on 28 Dec, before anyone has read one of them. 43.3 asked for a
+check by hand before the column is loaded, and the two sides agreed on
+its terms on 27 and 28 Dec.
+
+**Private places are out.** The API side found in the review of part c
+that `moved_to` could name a private path, `pkg._internal.gone`. It no
+longer does: when the one place that is left is private by the
+contract's rule (`is_private_symbol`, asked of the path alone), nothing
+is said. A private place still counts as a place. A name found in a
+private and in a public module is in two, and the rule says nothing of
+two. This changes what is to be read, so it was done first.
+
+**What is read.** Every move that the run of 44.12 makes outside the 44
+packages of 43.7, which the rule was written on. A move is one package,
+one pair of releases, one old module and one new one, with all the names
+that went that way.
+
+| | names | moves | packages |
+|---|---|---|---|
+| before | 376 | 132 | 46 |
+| to a private place, no longer named | 53 | 23 | 12 |
+| to be read | 323 | 109 | 38 |
+
+62 of the 109 are of a single name, the largest is of 91. If the
+catch-up's own files have a move that is not among these, it is read
+too, under the same terms, before the column is loaded.
+
+**What counts as right.** The object at the place named is the one that
+was removed, so that a reader who is sent there finds what he was
+looking for. That its body has changed does not make it wrong. That it
+is another object of the same name does.
+
+**How.**
+
+1. A script puts the two definitions' source text side by side. Where
+   the removed one has more than one line and the text at the new place
+   is the same, the name counts as right and is not read.
+2. Everything else is read by hand: every definition of one line, also
+   when the two are the same (`T = TypeVar("T")` can stand in two
+   modules by chance), and every one whose text differs. Reader A takes
+   one half and Reader B the other.
+3. The answer is right, wrong or cannot tell, and cannot tell counts as
+   wrong.
+
+**The mark.** One wrong name makes its move wrong. The column is loaded
+if at most 2 of the 109 moves are wrong. If more are, it stays out, and
+a changed rule is read on moves that were not read for this one.
+
+**A move that was found wrong is never written**, also when the mark is
+met: the switch in the loader (`LOAD_MOVED_TO`) comes with a list of
+them, and the column stays empty for those.
+
+### 44.17 The tests
+
+Expected values were written before the code ran on them.
+
+- scripts/test_ingest_held.py is new: 145 checks. Which releases a run
+  takes, on PyPI answers written by the test; one small package through
+  the runner's per-package function with the dataset given, the
+  downloads and the comparison stood in for where they have to fail;
+  the windows; the reviewed list; what waits when a file does not come
+  (each of the 63 ways six files can fail to come, with four of them
+  held and with three, in windows of two, three, four and six); the
+  releases that are not picked up; where a release is imported from;
+  what a child is given; held_left.csv; the command, the pin, run.json,
+  and a folder carried on.
+- scripts/test_ingest_run.py: 86 checks before, 106 now. Case 8 is the
+  leftovers of a kill, the lock, the machine's folders in a message,
+  and the limit of a long chain.
+- scripts/test_ingest_fields.py: 53 before, 62 now. Case 8 is a long
+  chain's memory, case 9 the order of a package's files; a move to a
+  private place is in the cases of part c.
+- scripts/test_check_run.py is new: 51 checks, on runs made by the
+  runner's own functions from the package of test_ingest_held.py and a
+  data file built from such a run by scripts/build_bundle.py.
+- scripts/test_check_table.py is new: 41 checks, with a stand-in for
+  the connection.
+- scripts/test_db_loader.py: 87 before, 127 now. Case 23 is rule D.
+
+532 checks in the six, under griffe 2.3.0. The four that use griffe
+end with 0 under 2.2.0 and 2.5.0 as well (62, 145, 106 and 51 checks);
+the two database tests were not run there, those two environments have
+no SQLAlchemy.
+
+**Every test script of the repository** was run on part c's tree and
+on this one, one after the other, with the same interpreter: 30
+scripts there, 33 here. It found one thing. The loader's command had
+come to hand `load_frames` an argument, and scripts/test_path_ships.py
+puts a function of its own in its place, one that takes none: 34 of
+its 53 checks, and then an error. The command now asks for the frames
+as it always did unless --no-usage is given, and a check in the
+loader's test holds both ways of asking. After that the 27 scripts
+that are not part b's end on both trees with the same code and the
+same number of checks: 26 with 0, and scripts/test_eval_run.py with 1
+and one failed check of 28 on both. The two model tests that fit
+LightGBM (test_ship.py, test_stories.py) have to run alone: with a
+second such test beside them on the two cores one took eight minutes
+where it takes seventeen seconds, and one ran into the 15-minute
+limit.
+
+**What the tests found in the code.** A condition in the choice of
+releases that nothing could reach (taken out). held_left.csv written by
+a run that had no dataset. A count in the table check that added a
+dict's values where it meant its keys. That griffe 2.5.0 gives one row
+where 2.3.0 gives two (44.6). The order of the files and the capitals
+of `Lib` were not found by a test: the run check found them on a
+trial, and case 9 of the fields test and case 7d of the held test were
+written from them.
+
+**What was wrong in the tests themselves**, each found on the first
+run of the check and none about a number the code is held to: a folder
+of a night on which nothing came out also holds packages.csv; 35
+releases are sent, not 34; the `parameter` key is on 6 rows, not 5;
+loader rows without a module depth cannot be loaded; a command test
+needed a packages.csv that lists its package; a stand-in child wrote
+its records on one line; the dataclass pair was expected to give one
+row, which is griffe 2.5.0's answer; the row order of one
+expectation changed with the windows (a failed release's row comes
+with its window now); the scenario of the no-module window was not the
+one its sentence described; and three checks of the reviewed list used
+a list without the test's own standing line and a file the base run
+does not have.
+
+**Each new condition broken once**, in a copy of the tree, the test run
+on the copy:
+
+| what | conditions | noticed |
+|---|---|---|
+| which releases a run takes | 19 | 19 |
+| the runner with the dataset | 48 | 48 |
+| the windows | 18 | 18 |
+| the leftovers of a kill, the lock, the folders, the limit | 32 | 32 |
+| the order of the files, the folder's capitals, the reviewed list | 35 | 35 |
+| the run check | 42 | 42 |
+| the table check | 52 | 52 |
+| the loader | 34 | 34 |
+| a long chain's memory | 1 | 1 |
+| rule D: 25 in the loader, 8 in the table check | 33 | 33 |
+| 28 Dec: private places 3, the fetch 2, what waits 14, the releases not picked up 19, the list's own lines 1 | 39 | 39 |
+
+353 in all. Thirteen were not noticed when they were first broken. One
+was the condition nothing could reach. For the other twelve a check was
+added before the pass was repeated: the loader's option not handed to
+the load; the command reading usage.csv though told not to; the run
+check's reading of a value; the lengths written down after the first
+machine's left-out package; the count of rows in `__all__`; a
+comparison of two missing numbers; and the chain's final release with
+nothing beside it, which two breaks of the windows left unjudged and no
+check had asked about (the window checks held a run by windows against
+a run in one window, and both were wrong the same way); and on 28 Dec a
+private place beside a public one, and three about what waits when the
+file that did not come is in an earlier window than the last new
+release. After the window change 17 of the earlier breaks no longer
+found their line, and after rule D one more; they were written again
+for the code as it is, and all were noticed.
+
+### 44.18 What is left open
+
+- **The three corrections by hand** (44.15), after the catch-up's load.
+  Their lines come off the reviewed list when the new data file is in
+  use.
+- **Fifteen packages are compared by something that is not the package.**
+  Found on 28 Dec by looking why hf-xet is clean (44.12), and then at
+  what the newest release of each of the trial's 488 packages is compared
+  by, and at every release of those that looked wrong. The code looks for
+  a package at the top of the source archive, in `src` and in `lib`, and
+  when it finds none it takes the next folder with Python in it. In these
+  that is a folder of tests, benchmarks or documentation, and the real
+  one is not looked at:
+
+  | package | compared by | its own code |
+  |---|---|---|
+  | cbor2 (from 6.0), rpds-py | `docs/conf.py` | `python/cbor2`; one stub file |
+  | langgraph | `bench` | `langgraph`, a folder without `__init__.py` |
+  | pydantic-core | `src/self_schema.py` | `python/pydantic_core` |
+  | orjson | `include/cargo` | `pysrc/orjson` |
+  | uuid-utils | `benchmarks` | `python/uuid_utils` |
+  | pycryptodome, pycryptodomex | scripts in `src/test` | `lib/Crypto`, `lib/Cryptodome` |
+  | uv, ruff | tests in `crates` | `python/uv`, `python/ruff` |
+  | jiter, ast-serialize | tests in `crates` | one stub file |
+  | librt | `build_setup.py` | `librt`, stub files only |
+  | hf-xet | tests (44.12) | none in the archive |
+  | ruamel-yaml | `clibz`, a helper | files loose at the top |
+
+  Such a release says "nothing broke" though nothing of the package was
+  compared: 58 of the held releases and 109 of the 2,076 the trial found
+  clean among the new ones (langgraph 26, uv 25, pycryptodome 12). In
+  ruff, ast-serialize and four more there are rows as well, on names from
+  test code. §9.5 had seen the first of these (`crates`) and left them
+  for a later batch.
+
+  A rule for it (look for a folder of the package's own name before
+  taking the next best, and never into tests, benchmarks or
+  documentation) was tried the same day. On the lists of files of 764
+  archives, the newest release of every package among them, it changes
+  what is compared in these fifteen and in one other, kiwisolver, whose
+  code is compared today under a name nobody can import
+  (`py.kiwisolver`). Then the sixteen were run with it:
+
+  | they said "nothing broke" | releases | clean by their own code too | have changes | nothing to compare |
+  |---|---|---|---|---|
+  | held | 58 | 31 | 11 (73 rows): pycryptodome 8, pydantic-core 3 | 16: rpds-py 9, hf-xet 7 |
+  | new | 109 | 81 | 19 (74 rows): pycryptodome 6, pycryptodomex 5, langgraph 5, pydantic-core 2, uuid-utils 1 | 9 |
+
+  So this has to be mended before the catch-up is loaded: what is loaded
+  is held from then on. It changes held verdicts, so it is a part of its
+  own, with its own list for both sides to look at.
+- **Releases published later under a lower version** than the newest
+  held one are listed and not picked up (44.1).
+- **The nightly run** takes the newest held release of the data file it
+  is given as its baseline. Until a data file is built from the table
+  after each load, it starts every night from the published file's
+  newest release: the same result, more work each night.
+- **`prior_breaks_in_module`** counts within one run, from the first
+  release the run compares. A catch-up starts further back than the
+  runs before it, so its counts are higher for the same row. The column
+  is in changes.csv and is not loaded; the model's features are built
+  from the frozen dataset, not from this run.
+- **`moved_to`** stays unloaded (43.3) until the check of 44.16 has been
+  made. Nobody has read one of the 109 moves yet.
+- **A usage scan after the catch-up.** The frozen dataset's files can
+  then no longer be loaded (rule D), so new counts go in beside the
+  files of a newer run.
+- **Python's patch version.** The run asks for 3.12, the trials ran on
+  3.12.3, and the first machine has 3.12.16. Tried: the ten packages of
+  44.9 under 3.12.13, with the same code and griffe: the same 6,859
+  rows, 136 releases and 480 lists as under 3.12.3, line for line. Not
+  tried on all 500, and not on the version a runner will have that
+  day. `check_run.py` would show a difference.
+- **The time on the machine the catch-up is for** is not measured. Here
+  it was 44.12's, with two workers on two cores.
+- **griffe.** The half-joined stub of 44.9 is in griffe 2.3.0; whether a
+  later griffe still does it was not looked at, and it was not reported
+  to griffe's maintainers.
+- **The first machine's kind of disk**, as rebuilt for 44.9, was not
+  checked on that machine.
+
+### 44.19 The checks on the first machine (28 Dec)
+
+The six test scripts were run once each on the first machine on 28 Dec,
+in the foreground, from the repository root, at 79428b0, the fourth
+commit of this branch, each with `PYTHONDONTWRITEBYTECODE=1
+.venv/bin/python -B` and the script's name. The last ended at 19:02 IST
+by that machine's clock.
+
+- scripts/test_ingest_fields.py: 62 checks of 62 in 1.3 seconds.
+- scripts/test_ingest_held.py: 145 checks of 145 in 18.9 seconds.
+- scripts/test_ingest_run.py: 106 checks of 106 in 52.2 seconds.
+- scripts/test_check_run.py: 51 checks of 51 in 4.1 seconds.
+- scripts/test_check_table.py: 41 checks of 41 in 1.0 seconds.
+- scripts/test_db_loader.py: 127 checks of 127 in 0.9 seconds.
+
+macOS 27.3.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
+database was used, and no ingest was run on that machine: the children
+of these tests are stand-ins or work on a package written by the test,
+and nothing is fetched.
