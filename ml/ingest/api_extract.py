@@ -9,10 +9,12 @@ matter — ranking them is the entire project.
 Nothing here is machine learning yet. This is the machine that makes the data.
 """
 
+import contextlib
 import logging
 import pathlib
 import re
 import sys
+import typing
 import warnings
 
 import griffe
@@ -176,8 +178,16 @@ def find_import_names(search_path, package_name: str = "") -> list[str]:
     return [name for name, _ in candidates]
 
 
+class Layout(typing.NamedTuple):
+    """The folder one release is imported from, and its modules in it."""
+    root: pathlib.Path
+    modules: list[str]
+
+
 def resolve_layout(search_path, package_name: str = "", max_depth: int = 3):
     """(directory to import FROM, importable names in it), descending if needed.
+
+    Given a Layout, that Layout: the release has been looked at already.
 
     download_and_extract knows about `src/` and `lib/`. It does not know
     about `py_src/`, and tokenizers ships its Python at
@@ -201,7 +211,15 @@ def resolve_layout(search_path, package_name: str = "", max_depth: int = 3):
     package twice (`py_src/tokenizers` and `bindings/python/py_src/
     tokenizers`), which is how one release once produced two rows for every
     change under two different wrong roots.
+
+    THIS IS A GUESS FROM THE NAMES OF FOLDERS, and for 23 of the 500
+    packages it is wrong: it took cbor2's docs/conf.py and grpcio's
+    boringssl/gen_build_yaml.py for the library. So a run holds what is
+    found here against what the release's wheel installs
+    (installed_modules, holds_installed; NOTES §45).
     """
+    if isinstance(search_path, Layout):
+        return search_path
     root = pathlib.Path(search_path)
     names = find_import_names(root, package_name)
     if names or not root.is_dir():
@@ -230,6 +248,63 @@ def resolve_layout(search_path, package_name: str = "", max_depth: int = 3):
                 return child, found
             queue.append((child, depth + 1))
     return root, []
+
+
+def _is_test_file(place: str) -> bool:
+    """A file of a package's tests: some wheels have them, some have not."""
+    *folders, leaf = place.split("/")
+    return (any(f.lower() in ("test", "tests") for f in folders)
+            or leaf.startswith(("test_", "conftest.")))
+
+
+def module_at(place: str) -> str:
+    """The module a file belongs to, `place` being its place below the
+    folder it is imported from: `six` of six.py, `yaml` of yaml/nodes.py."""
+    name, *inside = place.split("/", 1)
+    return name if inside else name.rsplit(".", 1)[0]
+
+
+def installed_modules(files, package_name: str) -> tuple[list[str], list[str]]:
+    """
+    What a release installs, from the Python files of its wheel (`files`,
+    the places below site-packages, as download.installed_files gives
+    them): the modules, and the files of these modules that say whether
+    another folder holds the same package.
+
+    THE MODULES ARE WHAT CAN BE IMPORTED AFTER `pip install`, best first
+    as in find_import_names. Not a folder of stubs for another package
+    (yaml-stubs), and not what is no library: some wheels put their
+    `tests` or `docs` beside the package by mistake.
+
+    The files are without the tests, which one of the two archives of a
+    release may have and the other not.
+    """
+    target = _normalise(package_name)
+    modules: dict[str, list[str]] = {}
+    for place in files:
+        name = module_at(place)
+        if name.isidentifier() and (_normalise(name) == target
+                                    or not _is_noise(name)):
+            modules.setdefault(name, []).append(place)
+    ordered = sorted(modules, key=lambda m: (_normalise(m) != target,
+                                             -len(modules[m]), m))
+    own = [p for m in ordered for p in modules[m] if not _is_test_file(p)]
+    return ordered, sorted(own)
+
+
+def holds_installed(root, files: list[str]) -> bool:
+    """
+    Does this folder hold what the release installs: at least half of
+    `files` (installed_modules), each at its place?
+
+    Half, because a wheel can have files that were written while it was
+    built. Nothing hangs on the number: of 6,239 releases 5,987 have half
+    of them or more, most of those nearly all, and the other 252 have not
+    one (NOTES §45). No files at all, and the answer is no: nothing is
+    installed that could be read.
+    """
+    there = sum((pathlib.Path(root) / place).is_file() for place in files)
+    return bool(files) and 2 * there >= len(files)
 
 
 def load_api(package_name: str, search_path) -> griffe.Module:
@@ -288,6 +363,82 @@ def load_order(found) -> list:
     return sorted(found, key=lambda item: (
         len(item[0]), pathlib.Path(item[1]).suffix == ".pyi", item[0],
         str(item[1])))
+
+
+def _mend_stub_overloads(merger=griffe._internal.merger) -> None:
+    """
+    Join a stub file that gives a function in several ways (@overload).
+
+    griffe 2.3.0 raises there when the module only imports the name, from
+    a compiled module or from one that is not loaded yet. The stub file
+    was then all there was of the module. So cbor2 6.0.0 seemed to have
+    lost cbor2.tool, a file beside it, and attrs 24.1.0 attrs.define and
+    attrs.field, which its stub file gives in several ways (NOTES §45).
+    In every other case griffe leaves an imported name alone, and so does
+    this.
+
+    A function the module does not have at all, and the stub file only in
+    several ways, griffe drops without a word. It is kept where griffe
+    keeps such a function of a module that is a stub file and nothing
+    else; still_given asks there.
+
+    Put in place of griffe's own function, because griffe offers no other
+    way in. The run is pinned to the version this was written for.
+    """
+    join = merger._merge_stubs_overloads
+
+    def mended(obj, stubs):
+        lacks = {name: ways for name, ways in stubs.overloads.items()
+                 if name not in obj.members}
+        for name in list(stubs.overloads):
+            try:
+                getattr(obj.members.get(name), "is_function", None)
+            except (griffe.AliasResolutionError, griffe.CyclicAliasError):
+                del stubs.overloads[name]
+        join(obj, stubs)
+        obj.overloads.update(lacks)
+
+    merger._merge_stubs_overloads = mended
+
+
+_mend_stub_overloads()
+
+
+def still_given(b, col) -> bool:
+    """
+    Is a name that seems removed still in the new version, given only in
+    several ways (@overload)?
+
+    griffe does not count such a function among the members of its class
+    or module, so it looked as if pydantic-core 2.47.0 had lost
+    MultiHostUrl.build, whose stub file gives it in two ways since
+    (NOTES §45). Asked is the class the name was removed from, and those
+    it is made from now, not the class that had the function before: a
+    class that lost its base lost what it had from it. The entry has to
+    hold a way. griffe makes an empty one for every function it reads.
+    """
+    if b.kind.name != "OBJECT_REMOVED":
+        return False
+    place, _, name = b.obj.path.rpartition(".")
+    try:
+        here = col[place]
+        return any(k.overloads.get(name) for k in
+                   [here, *(here.mro() if here.is_class else [])])
+    except Exception:       # no such place, or one that cannot be followed
+        return False
+
+
+def _packages(col, modules: list[str]):
+    """The packages among the loaded modules: each of `modules`, or, of a
+    folder without an __init__ (snowflake, google), those inside it."""
+    stack = [col[m] for m in modules if m in col]
+    while stack:
+        module = stack.pop()
+        if module.is_namespace_package or module.is_namespace_subpackage:
+            stack.extend(m for m in module.members.values()
+                         if not m.is_alias and m.is_module)
+        else:
+            yield module
 
 
 def load_all_modules(search_path, modules: list[str]) -> griffe.ModulesCollection:
@@ -351,8 +502,33 @@ def load_all_modules(search_path, modules: list[str]) -> griffe.ModulesCollectio
         except Exception:
             # One module of several failed to load. Keep the others —
             # a partly-loaded distribution still produces honest rows for
-            # the modules that did load.
-            continue
+            # the modules that did load. A partly-loaded MODULE does not:
+            # what griffe had of this one when it raised is taken out.
+            loader.modules_collection.members.pop(module, None)
+    # A star import is followed when its module is loaded, and only into
+    # what is loaded by then. attrs/validators.py is `from attr.validators
+    # import *`, and attr comes after attrs, so attrs.validators had no
+    # name in it. The last module found all the others there. If griffe
+    # raises here, what it had followed until then is compared.
+    for module in modules[:-1]:
+        if module in loader.modules_collection:
+            with contextlib.suppress(Exception):
+                loader.expand_wildcards(loader.modules_collection[module],
+                                        external=False)
+    # A PACKAGE'S __all__ THAT CANNOT BE READ SAYS NOTHING. rpds and jiter
+    # have `from .rpds import *` and `__all__ = rpds.__all__` in their
+    # __init__.py, and mean the compiled module rpds/rpds. griffe cannot
+    # work that out and keeps the expression as the package's one public
+    # name. So every name in it was a private one, and no change of it was
+    # ever reported: "nothing broke", for each release (NOTES §45). Without
+    # that __all__ a name is public, as in any module that has none, unless
+    # it begins with an underscore. The name __all__ goes with it: how the
+    # expression is written is nothing anyone imports.
+    for package in _packages(loader.modules_collection, modules):
+        if package.exports and not any(isinstance(e, str)
+                                       for e in package.exports):
+            package.exports = None
+            package.members.pop("__all__", None)
     return loader.modules_collection
 
 
@@ -671,10 +847,13 @@ def diff_series(package_name: str, versions: list[tuple[str, object]],
     if modules is None:
         modules = list(seen)
     if not modules:
-        raise RuntimeError(
-            f"no importable Python module found in {versions[-1][1]} — "
-            "probably a compiled-only or non-Python distribution"
-        )
+        # Said of each pair and not raised: what else the caller has of
+        # this package is not lost with it.
+        for (older, _), (newer, path) in zip(versions, versions[1:]):
+            yield older, newer, RuntimeError(
+                f"no importable Python module found in {path} — "
+                "probably a compiled-only or non-Python distribution")
+        return
 
     # Breakages per module, accumulated OLDEST FIRST across the chain, so
     # a pair only ever sees what happened before it. Built here rather than
@@ -1200,6 +1379,33 @@ def fold_inherited(breakages) -> tuple[list, dict[tuple[str, str, str], int]]:
     return kept, inherited_by
 
 
+def all_compiled(col, modules: list[str]) -> bool:
+    """
+    Do the modules show nothing of their own but a star import from a
+    module that is not there to be read?
+
+    hf-xet's one Python file is `from .hf_xet import *`, and the module
+    it means is compiled and has no stub file. Two versions of that look
+    the same whatever happened to the package, and its releases said
+    "nothing broke" (NOTES §45). The dunder names any module may have
+    are not counted. A star import griffe could follow has become the
+    names it brings, so one that is still there could not be followed.
+    An empty module is not meant: nothing can break where nothing was.
+    """
+    star = False
+    stack = [col[m] for m in modules if m in col]
+    while stack:
+        for name, member in stack.pop().members.items():
+            if name.endswith("*"):
+                star = True
+            elif (not getattr(member, "is_alias", False)
+                  and getattr(member, "is_module", False)):
+                stack.append(member)
+            elif not (name.startswith("__") and name.endswith("__")):
+                return False
+    return star
+
+
 def diff_collections(package_name: str, old_col, new_col,
                      modules: list[str],
                      module_history: dict[str, int] | None = None,
@@ -1222,6 +1428,10 @@ def diff_collections(package_name: str, old_col, new_col,
         raise RuntimeError(
             f"griffe could not load any of {modules} in both versions"
         )
+    if any(all_compiled(col, shared) for col in (old_col, new_col)):
+        raise RuntimeError(
+            f"{', '.join(shared)}: all its names come from a compiled "
+            "module that has no stub file, so there is nothing to compare")
 
     breakages = []
     errors = []
@@ -1245,6 +1455,7 @@ def diff_collections(package_name: str, old_col, new_col,
 
     if errors and not breakages:
         raise RuntimeError("; ".join(errors))
+    breakages = [b for b in breakages if not still_given(b, new_col)]
 
     # Collapse inherited-member repeats BEFORE anything reads a path. Done
     # here rather than in labels.py on purpose: a fold at label time would

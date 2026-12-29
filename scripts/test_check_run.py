@@ -718,6 +718,95 @@ def case_new_only(tmp, held_path, held):
           (["done.txt", "packages.csv", "run.json"], True, {}))
 
 
+# Two verdicts taken back: boto3 1.1 is analysed with one row, idna 1.2
+# is analysed_clean.
+TAKEN = {("boto3", "1.1"): "unknown", ("idna", "1.2"): "analysis_failed"}
+
+
+@contextlib.contextmanager
+def taking_back(held_path, taken=None):
+    """The repository's list names `taken`, for this data file."""
+    real = cr.get_taken_back, ri.get_taken_back
+    sha = cr.sha256(held_path)
+    cr.get_taken_back = ri.get_taken_back = lambda of: (
+        dict(TAKEN if taken is None else taken) if of == sha else {})
+    try:
+        yield
+    finally:
+        cr.get_taken_back, ri.get_taken_back = real
+
+
+def case_taken_back(tmp, held_path, base):
+    print("\n6b. VERDICTS THAT ARE TAKEN BACK (NOTES §45)")
+    with taking_back(held_path):
+        data = cr.read_data_file(held_path)
+        check("the two are read as the list says and without a change, and "
+              "what the file has for them is kept apart",
+              ([data["releases"][k] for k in sorted(TAKEN)],
+               [data["statuses"][p][v] for p, v in sorted(TAKEN)],
+               [k in data["changes"] for k in sorted(TAKEN)],
+               {k: (was, n, len(rows)) for k, (was, n, rows)
+                in data["taken_back"].items()}, cr.looked_at(data)),
+              ([("unknown", 0, "2026-02-10"),
+                ("analysis_failed", 0, "2026-03-10")],
+               ["unknown", "analysis_failed"], [False, False],
+               {("boto3", "1.1"): ("analysed", 1, 1),
+                ("idna", "1.2"): ("analysed_clean", 0, 0)},
+               {("boto3", "1.1")}))
+        held = ri.read_held(held_path)
+        # idna 1.2 cannot be compared, as it should not be.
+        files = catchup(tmp, "taken", held,
+                        {"idna": {"griffe_raises": {"1.2"}}})
+        got = judged(files, held_path, reviewed=REVIEWED | cr.looked_at(data))
+        check("a run finds a change in the first and none for the second: "
+              "it may be loaded, the first is named as reviewed, and the "
+              "second is as it is held",
+              (stops(got), got["listed"]["unknown, now with rows, reviewed"],
+               got["not_analysed_again"],
+               got["same"]["analysis_failed, and not analysed again"]),
+              ([], [("boto3", "1.1"), ("urllib3", "1.1")],
+               {"griffe": [("idna", "1.2", "analysis_failed")]}, 1))
+        check("the command takes the list by itself: only urllib3 1.1, "
+              "which is on no list, stops it",
+              (run_main(["--out", str(files.out), "--held",
+                         str(held_path)])[0],
+               [(s["why"], s["package"]) for s in json.loads(
+                   (files.out / "check_run.json").read_text())["stops"]]),
+              (1, [("first_rows", "urllib3")]))
+        found = judged(catchup(tmp, "taken-found", held), held_path,
+                       reviewed=REVIEWED | cr.looked_at(data))
+        check("one taken back as failed that comes out clean: listed, and a "
+              "load keeps it failed",
+              (stops(found), ("idna", "1.2") in found["listed"][
+                  "analysis_failed, now analysed_clean: a load keeps "
+                  "analysis_failed until it is reviewed"]), ([], True))
+        none = judged(catchup(tmp, "taken-none", held,
+                              {"boto3": {"griffe_raises": {"1.1"}}}),
+                      held_path, reviewed=REVIEWED | cr.looked_at(data)
+                      | {("idna", "9.9")})
+        check("one the run finds no verdict for stays unknown, and is not "
+              "said to be a line of the reviewed list that nothing needed",
+              (stops(none), ("boto3", "1.1", "unknown") in
+               none["not_analysed_again"]["griffe"],
+               none["reviewed_unused"]), ([], True, [("idna", "9.9")]))
+        early = judged(base, held_path, reviewed=REVIEWED | cr.looked_at(data))
+        check("a run that did not read the list stops",
+              [s["text"] for s in early["stops"]
+               if s["why"] == "another_list"],
+              ["the run read another list of verdicts that are taken back "
+               "than ml/ingest/taken_back.txt is now (0 lines then, 2 now)"])
+    late = judged(files, held_path)
+    check("and so does one that read a list which is gone",
+          [s["why"] for s in late["stops"] if not s["package"]],
+          ["another_list"])
+    with taking_back(held_path, {("boto3", "1.0"): "unknown"}):
+        code, _ = run_main(["--out", str(base.out), "--held", str(held_path)])
+        check("a line for a release the file holds without a verdict: the "
+              "command says so and ends",
+              code, f"taken_back.txt names boto3 1.0, and {held_path} holds "
+                    "no verdict for it")
+
+
 def run_main(argv):
     old = sys.argv
     sys.argv = ["check_run.py"] + argv
@@ -788,6 +877,7 @@ def main() -> None:
         case_no_verdict_any_more(tmp, held_path, held)
         case_the_run_itself(tmp, held_path, held, base)
         case_new_only(tmp, held_path, held)
+        case_taken_back(tmp, held_path, base)
         case_command(tmp, held_path, held, base)
     print("\n" + "=" * 60)
     if failures:

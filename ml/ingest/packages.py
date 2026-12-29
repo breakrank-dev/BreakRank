@@ -134,6 +134,47 @@ def get_accepted_releases(path: pathlib.Path | None = None
     return found
 
 
+# The held verdicts both sides have taken back. The file's own first
+# lines say what for.
+TAKEN_BACK_LIST = pathlib.Path(__file__).with_name("taken_back.txt")
+
+# What a release can be held as in place of the verdict it lost.
+HELD_AS = ("unknown", "analysis_failed")
+
+
+def get_taken_back(sha256: str, path: pathlib.Path | None = None
+                   ) -> dict[tuple[str, str], str]:
+    """
+    {(package, version): what it is held as now}: the held releases whose
+    verdict is taken back (NOTES §45), for the data file with this
+    sha256. For any other data file the list says nothing, and this is
+    {}: its lines take back what one file holds, and the file built
+    after the next load holds something else.
+
+    A line that is not as the file's first lines say is an error, with
+    its number, as in the reviewed list.
+    """
+    path = TAKEN_BACK_LIST if path is None else pathlib.Path(path)
+    data_file, found = None, {}
+    for number, line in enumerate(
+            path.read_text(encoding="utf-8").splitlines(), 1):
+        parts = line.split()
+        if not parts or parts[0].startswith("#"):
+            continue
+        if data_file is None and len(parts) == 2 and parts[0] == "data-file":
+            data_file = parts[1]
+        elif (data_file is None or len(parts) != 3 or parts[2] not in HELD_AS
+                or tuple(parts[:2]) in found):
+            raise ValueError(
+                f"{path.name}, line {number}: a package, a version and one "
+                f"of {', '.join(HELD_AS)} are expected, each release once, "
+                "below the line data-file and the file's sha256, and this "
+                f"is {line.strip()!r}")
+        else:
+            found[(parts[0], parts[1])] = parts[2]
+    return found if data_file == sha256 else {}
+
+
 if __name__ == "__main__":
     packages = get_top_packages(2000)
 

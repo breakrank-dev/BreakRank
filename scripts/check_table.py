@@ -3,6 +3,7 @@ May this run be loaded into this table? (NOTES §44)
 
     python scripts/check_table.py                     the run in data/
     python scripts/check_table.py --out data/catchup --held latest.sqlite
+    python scripts/check_table.py --taken-back        print SQL, and end
 
 The second check of a run that starts from the published data, made in
 the job that loads it, just before the load. scripts/check_run.py held
@@ -41,6 +42,16 @@ check_table.json in the run's folder has every list in full.
    an earlier run made of it when its window began earlier (rule B,
    §33.9). Both are counted and listed. What a run may make of such a
    release is the other part's, and scripts/check_run.py's.
+
+   A VERDICT THAT IS TAKEN BACK (ml/ingest/taken_back.txt, NOTES §45)
+   has to be gone from the table before anything is loaded: a load adds
+   and updates and removes no row, so the old rows would stay beside the
+   new ones. That is done once, by hand, with the owner's connection and
+   the statement --taken-back prints. It changes exactly those releases
+   and their rows, or, if it does not find each of them as the data file
+   has it, nothing. While the table still has one of them as it was,
+   this check stops. Afterwards the release is in the table as the list
+   says, or as a load has made it since.
 
 2. THE RUN AGAINST THE TABLE. What the load would send is built by the
    loader's own functions, and for everything of it that the table
@@ -177,6 +188,32 @@ def sending(run: dict) -> dict:
 
 # ------------------------------------------------------------------ judging
 
+def differs_in(table: dict, full: tuple, row: dict) -> list[str] | None:
+    """In what the table's row for one row of the data file is not that
+    row: [] when it is the same, None when the table has none."""
+    have = table["rows"].get(full)
+    if have is None:
+        return None
+    detail = have["detail"]
+    older = (table["releases"].get(full[:2]) or {}).get("version_from")
+    paths = [p for p in str(row["export_paths"] or "").split(";") if p]
+    counts = [table["usage"].get(s, 0) for s in [row["symbol"]] + paths]
+    return [what for what, wrong in (
+        ("message", detail.get("griffe_message") != row["message"]),
+        ("is_private", have["is_private"] != bool(row["is_private"])),
+        ("module_depth", have["module_depth"] != int(row["module_depth"])),
+        ("inherited_by", have["inherited_by"]
+         != int(row["inherited_by"] or 0)),
+        ("export_paths", "export_paths" in detail
+         and detail["export_paths"] != paths),
+        ("version_from", older is not None and older != row["version_from"]),
+        ("score", have["score"] is not None
+         and not same_number(have["score"], row["score"])),
+        ("user_count", counts[0] != int(row["user_count"] or 0)),
+        ("alias_user_count", max(counts) != int(row["alias_user_count"] or 0)),
+    ) if wrong]
+
+
 def table_against_file(table: dict, data: dict) -> dict:
     """Part 1: does the table hold the data file?"""
     stops, same = [], collections.Counter()
@@ -227,42 +264,28 @@ def table_against_file(table: dict, data: dict) -> dict:
             if table_keys and now != "analysed":
                 loose[key] = len(table_keys)
 
+    for key, (was, n_changes, old_rows) in sorted(data["taken_back"].items()):
+        have = table["releases"].get(key) or {}
+        if ((have.get("status"), have.get("n_changes")) == (was, n_changes)
+                and all(differs_in(table, full, row) == []
+                        for full, row in old_rows.items())):
+            stop("not_taken_back", f"the table has the verdict {was} with "
+                 f"{n_changes} change(s), which ml/ingest/taken_back.txt "
+                 "takes back: run what --taken-back prints first", *key)
+
     rows_same = no_score = 0
     differ = collections.Counter()
     for key, file_rows in sorted(data["changes"].items()):
-        older = (table["releases"].get(key) or {}).get("version_from")
         for full, row in sorted(file_rows.items()):
-            have = table["rows"].get(full)
-            if have is None:
+            bad = differs_in(table, full, row)
+            if bad is None:
                 differ["the row is not in the table"] += 1
                 if len(stops) < 400:
                     stop("row_missing", "a row of the data file is not in "
                          f"the table: {row['symbol']} {row['kind']} "
                          f"{row['sub_target'] or ''}".rstrip(), *key)
                 continue
-            detail = have["detail"]
-            paths = [p for p in str(row["export_paths"] or "").split(";")
-                     if p]
-            counts = [table["usage"].get(s, 0) for s in [row["symbol"]]
-                      + paths]
-            bad = [what for what, wrong in (
-                ("message", detail.get("griffe_message") != row["message"]),
-                ("is_private", have["is_private"] != bool(row["is_private"])),
-                ("module_depth", have["module_depth"]
-                 != int(row["module_depth"])),
-                ("inherited_by", have["inherited_by"]
-                 != int(row["inherited_by"] or 0)),
-                ("export_paths", "export_paths" in detail
-                 and detail["export_paths"] != paths),
-                ("version_from", older is not None
-                 and older != row["version_from"]),
-                ("score", have["score"] is not None
-                 and not same_number(have["score"], row["score"])),
-                ("user_count", counts[0] != int(row["user_count"] or 0)),
-                ("alias_user_count", max(counts)
-                 != int(row["alias_user_count"] or 0)),
-            ) if wrong]
-            no_score += have["score"] is None
+            no_score += table["rows"][full]["score"] is None
             if bad:
                 differ.update(bad)
                 if len(stops) < 400:
@@ -430,6 +453,52 @@ def run_against_table(table: dict, send: dict, data: dict,
 
 # ----------------------------------------------------------------- printing
 
+def taking_back(data: dict) -> str:
+    """The SQL that takes back in the table what ml/ingest/taken_back.txt
+    takes back. One statement, so it is done whole or not at all."""
+    if not data["taken_back"]:
+        return "-- Nothing is taken back from this data file."
+    lines = [(*key, was, n, data["releases"][key][0])
+             for key, (was, n, _) in sorted(data["taken_back"].items())]
+    rows = sum(line[3] for line in lines)
+    values = ",\n".join(
+        "      (" + ", ".join(str(x) if isinstance(x, int) else
+                              "'" + x.replace("'", "''") + "'"
+                              for x in line) + ")" for line in lines)
+    return f"""\
+-- {len(lines)} releases, {rows} rows. A restore point first.
+DO $$
+DECLARE
+  rows_gone integer;
+  releases_changed integer;
+BEGIN
+  CREATE TEMPORARY TABLE taken_back ON COMMIT DROP AS
+    SELECT * FROM (VALUES
+{values}
+    ) AS t (name, version, was, n_changes, now);
+  DELETE FROM breakage b
+   USING release r, package p, taken_back t
+   WHERE b.release_id = r.id AND r.package_id = p.id
+     AND p.name = t.name AND r.version = t.version
+     AND r.analysis_status = t.was AND r.n_changes = t.n_changes;
+  GET DIAGNOSTICS rows_gone = ROW_COUNT;
+  UPDATE release r
+     SET analysis_status = t.now, n_changes = 0
+    FROM package p, taken_back t
+   WHERE r.package_id = p.id
+     AND p.name = t.name AND r.version = t.version
+     AND r.analysis_status = t.was AND r.n_changes = t.n_changes;
+  GET DIAGNOSTICS releases_changed = ROW_COUNT;
+  IF rows_gone <> {rows} OR releases_changed <> {len(lines)} THEN
+    RAISE EXCEPTION '% rows and % releases were found where {rows} and \
+{len(lines)} were expected. Nothing was changed.',
+      rows_gone, releases_changed;
+  END IF;
+  RAISE NOTICE '% rows are gone, % releases have no verdict now.',
+    rows_gone, releases_changed;
+END $$;"""
+
+
 def describe(first: dict, second: dict, show: int = 12) -> str:
     lines = ["1. THE TABLE AGAINST THE DATA FILE",
              f"  {first['file_rows_the_same']:,} of the data file's "
@@ -526,21 +595,29 @@ def main() -> None:
     ap.add_argument("--held", type=pathlib.Path, default=None,
                     help="the data file the run started from (default: "
                          "fixer/data/breakrank.sqlite)")
+    ap.add_argument("--taken-back", action="store_true",
+                    help="print the SQL that takes back in the table what "
+                         "ml/ingest/taken_back.txt takes back, and end: no "
+                         "run is looked at and no database is asked")
     args = ap.parse_args()
-    from sqlalchemy import text
 
     files = RunFiles(args.out)
     held_path = BUNDLE if args.held is None else args.held
     if not held_path.is_file():
         sys.exit(f"--held: {held_path} is not there")
+    try:
+        data = cr.read_data_file(held_path)
+        accepted = get_accepted_releases() | cr.looked_at(data)
+    except ValueError as e:
+        sys.exit(str(e))
+    if args.taken_back:
+        print(taking_back(data))
+        return
+    from sqlalchemy import text
+
     if not files.done.exists():
         sys.exit(f"{files.done} is not there: no run was made in "
                  f"{files.out}")
-    try:
-        accepted = get_accepted_releases()
-    except ValueError as e:
-        sys.exit(str(e))
-    data = cr.read_data_file(held_path)
     send = sending(cr.read_run(files))
 
     engine = db.connect()
