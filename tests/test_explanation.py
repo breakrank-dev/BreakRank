@@ -1,4 +1,14 @@
+from api.services.detail import VALUE_CHARS
 from api.services.explanation import MAX_VALUE, render
+
+
+def test_the_queries_fetch_one_character_past_the_limit():
+    """Decision 29. The two queries cut old_value and new_value in SQL, and
+    what they fetch has to be derived from the limit here rather than
+    written out again: at MAX_VALUE characters a value one character too
+    long would arrive at exactly the limit and shorten() would leave it
+    whole."""
+    assert VALUE_CHARS == MAX_VALUE + 1
 
 
 def test_one_package_is_singular():
