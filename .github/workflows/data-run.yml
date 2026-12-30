@@ -1,0 +1,259 @@
+name: Data run
+
+# The catch-up run: the ingest, its check, the usage scan, and the SQL the
+# database owner runs by hand. THIS JOB NEVER SEES A SECRET. It downloads and
+# unpacks 500 foreign source archives, and 1,500 more for the scan, so there
+# is nothing here for it to take: no environment, no DATABASE_URL, and the
+# checkout keeps no credentials. The load is .github/workflows/data-load.yml,
+# which is started by hand with the run ID this one prints.
+
+on:
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: "How many packages of ml/ingest/top_packages.txt (500 = the whole list)"
+        required: false
+        default: "500"
+
+permissions:
+  contents: read
+
+# ONE GROUP FOR BOTH WORKFLOWS. A run and a load never go side by side, and a
+# load in progress is never cut off by a newer start.
+concurrency:
+  group: breakrank-data
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    # A trial took 77 minutes for the run and 9 to 21 for the scan, and the
+    # scan may be asked for twice. GitHub kills a job at 6 hours; this stops
+    # first. The two step limits below (200 + 90) leave 40 minutes, so the
+    # upload of an incomplete run is never cut off by the job's own limit.
+    timeout-minutes: 330
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # This job unpacks foreign archives. It gets no token to leak.
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          # Exactly 3.12: a --catchup run refuses anything else, because the
+          # published data was worded by this interpreter and this griffe
+          # (run_ingest.unpinned, PINNED_GRIFFE, PINNED_PYTHON).
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install the requirements
+        run: python -m pip install -r requirements.txt
+
+      - name: Check the input
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          case "$PACKAGES" in
+            ''|*[!0-9]*) echo "packages must be digits only, got '$PACKAGES'"; exit 1 ;;
+          esac
+          if [ "$PACKAGES" -lt 1 ]; then
+            echo "packages must be at least 1"; exit 1
+          fi
+          echo "ok: $PACKAGES"
+        shell: bash
+
+      - name: The ingest
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        timeout-minutes: 200
+        run: python ml/ingest/run_ingest.py --packages "$PACKAGES" --catchup --workers 4
+        shell: bash
+
+      - name: Check the run against the published data
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          # A run on fewer packages than the data file holds is judged on its
+          # own packages only. Without this a trial always stops here with
+          # not_every_package (scripts/check_run.py, judge()).
+          whole=$(grep -cv '^[[:space:]]*#\|^[[:space:]]*$' ml/ingest/top_packages.txt)
+          if [ "$PACKAGES" -lt "$whole" ]; then
+            echo "a run on $PACKAGES of $whole packages: judging those ( --partial )"
+            python scripts/check_run.py --partial
+          else
+            python scripts/check_run.py
+          fi
+        shell: bash
+
+      - name: The usage scan
+        env:
+          SCAN_PACKAGES: "1500"
+        timeout-minutes: 90
+        run: |
+          # Exit code 1 means more than 5% of the packages could not be had
+          # (run_usage.MAX_LOST). That is an outage, not the packages: wait,
+          # then ask once more. The rerun reads usage_packages.csv, which
+          # holds only the packages that were read or had nothing to read, so
+          # it asks for the missing ones alone. A second failure is the job's.
+          # 1500 is the scan's own number, not the run's.
+          set +e
+          python ml/ingest/run_usage.py --packages "$SCAN_PACKAGES"
+          code=$?
+          set -e
+          if [ "$code" -eq 0 ]; then
+            echo "the scan finished on the first attempt"
+          elif [ "$code" -eq 1 ]; then
+            echo "the scan did not finish; waiting 5 minutes before the one retry"
+            sleep 300
+            python ml/ingest/run_usage.py --packages "$SCAN_PACKAGES"
+          else
+            echo "the scan ended with $code, which is not the 'could not be had' code"
+            exit "$code"
+          fi
+        shell: bash
+
+      - name: The SQL that takes back the withdrawn verdicts
+        run: |
+          # Prints a statement and ends: no database is asked and no run is
+          # looked at (check_table.py --taken-back). It is run by hand, by the
+          # database owner, before the first load of each database. Never by a
+          # workflow. It is written inside data/ so that the artifact has one
+          # root and workflow B unpacks it in one place.
+          python scripts/check_table.py --taken-back > data/taken_back.sql
+          echo "wrote data/taken_back.sql ($(wc -l < data/taken_back.sql) lines)"
+        shell: bash
+
+      - name: Upload the run
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-run
+          # Everything the load needs and nothing else. The globs do not
+          # recurse, so data/sdists and data/usage_sdists are left out by
+          # being folders, and run.lock by being neither a csv nor a json.
+          # The holdout, the features and the top-list cache are named so the
+          # intent is on the page and not in a glob's small print.
+          path: |
+            data/*.csv
+            data/*.json
+            data/done.txt
+            data/taken_back.sql
+            !data/holdout.csv
+            !data/holdout_manifest.csv
+            !data/features.csv
+            !data/top-pypi-packages.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload what there is of a run that did not finish
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          # NOT "data-run". Workflow B asks for that name alone, so what is
+          # uploaded here can never be loaded by mistake.
+          name: INCOMPLETE-do-not-load
+          path: |
+            data/*.csv
+            data/*.json
+            data/done.txt
+            !data/holdout.csv
+            !data/holdout_manifest.csv
+            !data/features.csv
+            !data/top-pypi-packages.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      # A mistake here must not turn a good run into a failed one: the files
+      # are uploaded above, and this only reads them.
+      - name: Summary
+        if: always()
+        continue-on-error: true
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import collections, csv, json, os, pathlib
+
+          data = pathlib.Path("data")
+
+          def rows(name):
+              p = data / name
+              if not p.is_file():
+                  return []
+              with p.open(newline="", encoding="utf-8") as f:
+                  return list(csv.DictReader(f))
+
+          def js(name):
+              try:
+                  return json.loads((data / name).read_text(encoding="utf-8"))
+              except (OSError, ValueError):
+                  return {}
+
+          # The whole list, as the check step reads it: never a hardcoded 500.
+          listed = [n for n in pathlib.Path("ml/ingest/top_packages.txt")
+                    .read_text(encoding="utf-8").splitlines()
+                    if n.strip() and not n.strip().startswith("#")]
+
+          done = []
+          if (data / "done.txt").is_file():
+              done = (data / "done.txt").read_text(encoding="utf-8").split()
+
+          info, check, scan = js("run.json"), js("check_run.json"), js("usage.json")
+          out = ["## Catch-up run", "",
+                 f"- commit `{os.environ['GITHUB_SHA']}`",
+                 f"- asked for {os.environ.get('PACKAGES', '?')} of "
+                 f"{len(listed)} package(s), **{len(done)} done**",
+                 f"- mode `{info.get('mode', '?')}`, griffe "
+                 f"{info.get('griffe', '?')}, Python {info.get('python', '?')}",
+                 f"- data file `{info.get('held', '?')}`, releases up to "
+                 f"{info.get('as_of', '?')}", ""]
+
+          releases, changes = rows("releases.csv"), rows("changes.csv")
+          by_status = collections.Counter(r.get("status", "") for r in releases)
+          out += ["### Found", "",
+                  f"- {len(releases):,} release(s) analysed, "
+                  f"{len(changes):,} change row(s)",
+                  "- by status: " + (", ".join(
+                      f"{s or 'none'} {n:,}" for s, n in by_status.most_common())
+                      or "none"),
+                  f"- {len(rows('signatures.csv')):,} parameter list(s), "
+                  f"{len(rows('held_left.csv')):,} held release(s) not "
+                  "analysed again", ""]
+
+          fails = collections.Counter(r.get("error_type", "")
+                                      for r in rows("failures.csv"))
+          out += ["### Failures by kind", ""]
+          out += ([f"- `{k or 'none'}` {n:,}" for k, n in fails.most_common()]
+                  or ["- none"])
+          out += [""]
+
+          out += ["### The check (scripts/check_run.py)", "",
+                  f"- may be loaded: **{check.get('may_be_loaded', 'did not run')}**",
+                  f"- {check.get('packages_judged', '?')} package(s) judged, "
+                  f"{check.get('held_releases', '?')} held release(s)",
+                  f"- {len(check.get('counted', []))} could not be had "
+                  f"(the limit is {check.get('limit', '?')})",
+                  f"- {len(check.get('stops', []))} reason(s) not to load", ""]
+
+          not_had = scan.get("not_had", [])
+          out += ["### The usage scan", "",
+                  f"- finished at: **{scan.get('finished_at') or 'NOT FINISHED'}**",
+                  f"- {scan.get('scanned', '?')} package(s) read, "
+                  f"{scan.get('nothing_to_read', '?')} with nothing to read, "
+                  f"{len(not_had)} could not be had",
+                  f"- {len(scan.get('followed', []))} module name(s) followed, "
+                  f"from the list of {scan.get('list_of', '?')}",
+                  f"- {len(rows('usage.csv')):,} symbol(s) with a count", ""]
+
+          out += ["### For workflow B", "",
+                  f"Run ID: **`{os.environ['GITHUB_RUN_ID']}`**", ""]
+          if len(done) < len(listed):
+              out += [f"> This run did {len(done)} of the list's "
+                      f"{len(listed)} packages. It was checked with "
+                      "`--partial`, so only its own packages were judged "
+                      "against the data file. A real load refuses it.", ""]
+          print("\n".join(out))
+          PY
+        shell: bash
