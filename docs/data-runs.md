@@ -1,0 +1,164 @@
+# The catch-up run and its two loads
+
+The pipeline analyses new releases of the 500 packages, and the result is
+loaded into the rehearsal database first and then into production. The
+analysis and the load are two workflows, both started by hand:
+
+| | |
+|---|---|
+| `.github/workflows/data-run.yml` | **Data run** — the ingest, its check, the usage scan, and the SQL for the owner |
+| `.github/workflows/data-load.yml` | **Data load** — one run into one database |
+
+They are two workflows and not one because **both loads must use the same
+files**. The run produces one artifact; each load downloads that same
+artifact by the run's ID. Nothing is analysed twice, so the rehearsal
+proves something about production.
+
+They share one `concurrency` group, `breakrank-data`, with
+`cancel-in-progress: false`. A second start waits; it never runs beside
+the first and never cuts a load off half way.
+
+---
+
+## The order
+
+Start **Data run** once. Then, for **each** database, in this order:
+
+1. **A backup branch — production only.** The owner makes a Neon branch of
+   production just before the load, as the restore point (decision 25). The
+   rehearsal is already a copy and needs none.
+2. **The SQL, by the owner.** `data/taken_back.sql` from the run's artifact,
+   run by hand with the owner's connection. It takes the withdrawn verdicts
+   out of that table. No workflow runs it, and the load role may not delete.
+3. **A dry run.** Data load with `dry_run: true`. It reads the table,
+   validates everything and writes nothing.
+4. **The real load.** The same inputs with `dry_run: false`.
+
+So, in full: the run, then (2) (3) (4) on the rehearsal, then (1) (2) (3) (4)
+on production.
+
+Step 2 is per database, not per catch-up: each table holds its own rows and
+each has to have the withdrawn verdicts taken out of it before anything is
+loaded into it. `check_table.py` refuses to go on while a table still holds
+one of them, so a forgotten step 2 stops the job rather than loading over it.
+
+**Nothing under `ml/` or `scripts/` changes between the rehearsal and
+production.** The point of the rehearsal is that the second load runs the
+same code over the same files; a change in between makes it a rehearsal of
+something else. If the pipeline must change, the catch-up starts again from
+a new Data run. Workflow B's summary compares the run's commit with the
+loader's and says so in bold when any file under those two folders differs —
+when it does, the rehearsal proved nothing.
+
+---
+
+## Starting Data run
+
+Actions → **Data run** → Run workflow, from `main`.
+
+| input | |
+|---|---|
+| `packages` | how many packages of `ml/ingest/top_packages.txt`. `500` is the whole list. A smaller number is a trial |
+
+It takes a few hours: a trial took 77 minutes for the ingest and 9 to 21 for
+the scan. The job stops itself at 330 minutes.
+
+The job summary ends with the **run ID**. That is what workflow B is given.
+
+A **trial** (fewer than 500) is checked with `--partial`, so only its own
+packages are judged against the published data file. The artifact carries
+the same name as a full run's, so a dry load of it is possible — but a real
+load refuses it, for both databases.
+
+This job has no environment, no `DATABASE_URL`, `contents: read`, and a
+checkout that keeps no credentials. It downloads and unpacks 2,000 foreign
+source archives, so there is deliberately nothing in it to take.
+
+### What comes out
+
+One artifact, `data-run`, kept 30 days: every csv and json of the run,
+`done.txt`, the four usage files and `taken_back.sql`. The unpacked archives,
+the holdout and the features are left out.
+
+A run that fails or is cancelled uploads what there is as
+**`INCOMPLETE-do-not-load`**. Workflow B asks for `data-run` alone, so that
+one can never be loaded by mistake.
+
+---
+
+## Starting Data load
+
+Actions → **Data load** → Run workflow, from `main`.
+
+| input | |
+|---|---|
+| `run_id` | the run ID from Data run's summary, digits only |
+| `target` | `rehearsal` or `production` |
+| `dry_run` | `true` first, then `false` |
+
+Each of the two environments holds its own secrets, made by hand:
+
+| | |
+|---|---|
+| `DATABASE_URL` | the load role's connection, `postgresql://breakrank_load:…@…?sslmode=require` |
+| `EXPECTED_DB_HOST` | the host that URL must name |
+
+`EXPECTED_DB_HOST` is a **secret and not a variable**: a step's `env` values
+are printed in the log, and a variable is not masked.
+
+The secret is on three steps — the guard, the check and the load — and on
+none of the others, and never on the job. The requirements are installed
+before any of the three.
+
+---
+
+## What each failure means
+
+### Data run
+
+| it stops at | what it means |
+|---|---|
+| **Check the input** | `packages` is not digits, or is below 1. `run_ingest.py` also refuses anything above the list's length |
+| **The ingest** | the run itself failed, or hit its 200-minute limit. `data/failures.csv` in the incomplete artifact says per package what went wrong. Rerunning resumes: finished packages are not done again |
+| **Check the run** — `not_pinned` | the runner has the wrong griffe or Python. A `--catchup` run must word rows as the published file did |
+| **Check the run** — more than 5% could not be had | **a PyPI outage, not the packages.** `check_run.py`'s own limit. Wait and start the workflow again; the resume keeps what is done |
+| **Check the run** — `row_differs`, `verdict_differs` | the run disagrees with the published data file about a release it already holds. **Not a workflow problem.** Both sides look at it, and keeping what is held means naming it in `ml/ingest/accepted_releases.txt` |
+| **Check the run** — `not_every_package` | should not happen: a trial is checked with `--partial` automatically. If it does, `top_packages.txt` and the run disagree about the list |
+| **The usage scan** — exit 1, twice | more than 5% of the 1,500 could not be had, on the first try and again five minutes later. An outage. The counts would be missing users, so the job fails. Start the workflow again later: the scan resumes and asks only for what is still missing |
+| **The usage scan** — "Could not download the package list" | `hugovk.dev` and `raw.githubusercontent.com` are both unreachable. Not the 5% rule, and no retry |
+
+### Data load
+
+| it stops at | what it means |
+|---|---|
+| **Refuse anything but main** | the workflow was started from a branch |
+| **Check run_id** | `run_id` is not digits |
+| **Check the run is a successful Data run on main** | the ID is not a Data run, did not finish, did not succeed, or did not run on main |
+| **Download the run** | that run has no `data-run` artifact: it failed, or its 30 days are up |
+| **Check the files are there** | the artifact is not whole. A missing usage file is the one that matters most: without `usage.json` the loader would load the counts and *not* set to 0 the names this scan did not find, leaving an older scan's numbers in the table beside the new ones, and say nothing about it |
+| **Refuse a partial run for a real load** | the run was a trial. Dry-run it if you like; a real load takes the whole list |
+| **Guard** — "the host did not match" | `DATABASE_URL` and `EXPECTED_DB_HOST` disagree: the wrong environment, or the wrong URL in it |
+| **Guard** — "the user did not match" | the URL is not `breakrank_load`'s. The owner's connection is for step 2 by hand, never for a workflow |
+| **Guard** — "could not be read as a URL" | the secret is not a URL. Nothing of its value is printed, by design |
+| **Check the run against the table** — `not_taken_back` | **step 2 was not run on this database.** The table still holds a verdict `taken_back.txt` withdraws |
+| **Check the run against the table** — `row_differs` on `user_count` | **this run has already been loaded into this database.** The table now holds this scan's counts, which are not the published file's, so the check refuses until a new data file is published. Expected, and the reason a load cannot be repeated by accident |
+| **Check the run against the table** — `release_missing`, `verdict_differs` | the table is not the one the published data file was built from. The wrong database, or rows changed outside the pipeline |
+| **Load** — "the table has no model_run row 'path-length'" | the target is not a real copy of production. `--path-scores` writes scores under a `model_run` row that has to be there; it is written once, from the machine that trains |
+| **Load** — "the usage scan is not finished" | `usage.json` has no `finished_at`: the scan ended on the 5% rule. That run cannot be loaded |
+| **Load** — "the usage scan was made for another changes.csv" | the scan and the run in the artifact are not one pair |
+
+A failed **Summary** step fails nothing: both are `continue-on-error`, because
+a mistake in a summary must not turn a good run or a good load into a failed
+one.
+
+---
+
+## What no step ever prints
+
+The database URL, or any part of it. The guard says `ok`, or which of the
+host and the user did not match, and never a value. `ml/db.py` and
+`check_table.py` never print the URL themselves, but psycopg names the host
+in its own text when a connection fails, and `ml/` is not this workflow's to
+change — so the output of both database steps is passed through a filter that
+replaces the host, and the loader's log is filtered before it is written, so
+the job summary carries no host either.
