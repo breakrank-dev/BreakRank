@@ -128,6 +128,16 @@ One more from 27 Dec (NOTES §44.5):
      holds none of the three, and files with the columns are loaded
      without a question.
 
+One more from 30 Dec (NOTES §46):
+
+ 24. The counts of a usage scan that says what it followed (usage.json):
+     every name in the table that has a count and that the scan did not
+     find is set to 0, by an update. The load says how many, and names
+     the module names among them that the scan did not follow. A scan
+     that is not finished, or was made for another changes.csv, is
+     refused before the database is asked. Counts without a usage.json
+     are written as before, and nothing else changes.
+
 The same fixture was also loaded into a real Postgres built from the API side's
 migrations 001-006, 001-005 and 001-004, first with the old loader
 (reproducing both bugs exactly as Neon shows them) and then with this
@@ -136,7 +146,9 @@ needs a Postgres server, so it is not part of this file.
 """
 
 import contextlib
+import hashlib
 import io
+import json
 import pathlib
 import re
 import shutil
@@ -1348,7 +1360,7 @@ class FilesAt:
 
     NAMES = {"DATA": "", "CHANGES": "changes.csv", "USAGE": "usage.csv",
              "PACKAGES": "packages.csv", "RELEASES": "releases.csv",
-             "SIGNATURES": "signatures.csv"}
+             "SIGNATURES": "signatures.csv", "SCAN": "usage.json"}
 
     def __init__(self, folder):
         self.folder, self.saved = pathlib.Path(folder), {}
@@ -1928,6 +1940,140 @@ def case_older_files() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+class Counting:
+    """A stand-in whose table has counts for four names that a scan did
+    not find: its update of usage_index sets them to 0."""
+
+    emptied, had = None, ["alpha.gone", "beta.gone", "old.x", "old.y"]
+
+    def execute(self, stmt, params=None):
+        if "UPDATE usage_index" in str(stmt):
+            self.sql.append(str(stmt))
+            self.emptied = params
+            return _Result([(s,) for s in self.had])
+        return super().execute(stmt, params)
+
+
+class CountingConn(Counting, FakeConn):
+    pass
+
+
+class CountingLoad(Counting, LoadConn):
+    pass
+
+
+def case_scan() -> None:
+    print("\n24. THE COUNTS OF A SCAN THAT SAYS WHAT IT FOLLOWED (§46)")
+    chg, rel = changes(), releases()
+    usage = pd.DataFrame({"symbol": ["alpha.f1", "zeta.x"],
+                          "user_count": [4, 1]})
+    said = {"followed": ["alpha", "beta"], "scanned": 1467,
+            "finished_at": "2026-12-30T06:00:00Z"}
+
+    def load(**more):
+        conn, out = CountingConn(), io.StringIO()
+        with contextlib.redirect_stdout(out):
+            db.write_all(conn, chg, usage, None, CAPS_009, None, rel, **more)
+        return conn, out.getvalue()
+
+    conn, text = load(scan=said)
+    mine = [q for q in conn.sql if "usage_index" in q]
+    check("the counts are sent, and then one update for every name that "
+          "has a count and was not found",
+          ([q.split()[0] for q in mine], conn.emptied,
+           " ".join(mine[1].split())),
+          (["INSERT", "UPDATE"], {"found": ["alpha.f1", "zeta.x"]},
+           "UPDATE usage_index SET user_count = 0, computed_at = now() "
+           "WHERE user_count <> 0 AND NOT symbol_path = ANY(:found) "
+           "RETURNING symbol_path"))
+    check("the load says how many, names the module names among them that "
+          "the scan did not follow, and deletes nothing",
+          ("      4   an earlier scan had counted and this one did not "
+           "find: 0 now\n" + " " * 26 + "2 of them under module names it "
+           "did not follow:\n" + " " * 26 + "old\n" in text,
+           [q for q in conn.sql if "DELETE" in q.upper()]), (True, []))
+    conn, text = load(scan={**said, "followed": ["alpha", "beta", "old"]})
+    check("when all of them were followed it names none",
+          ("      4   an earlier scan" in text, "did not follow" in text),
+          (True, False))
+    conn, text = load()
+    check("counts without a usage.json are written as before, and no other "
+          "count is touched",
+          ([q.split()[0] for q in conn.sql if "usage_index" in q],
+           "an earlier scan" in text), (["INSERT"], False))
+    conn, _ = load(scan=said, write_usage=False)
+    check("with --no-usage neither is sent",
+          [q for q in conn.sql if "usage_index" in q], [])
+
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="breakrank-scan-"))
+    try:
+        with FilesAt(tmp):
+            (tmp / "changes.csv").write_text("package,symbol\n")
+            digest = hashlib.sha256(b"package,symbol\n").hexdigest()
+
+            def read(**scan):
+                if scan:
+                    (tmp / "usage.json").write_text(json.dumps(scan))
+                try:
+                    return db.load_scan()
+                except SystemExit as e:
+                    return str(e.code).split(": ", 1)[1][:52]
+
+            good = {**said, "changes_sha256": digest}
+            check("load_scan: none without the file; the finished scan of "
+                  "these rows; not one that is not finished, nor one that "
+                  "was made for other rows",
+                  [read(), read(**good), read(**{**good,
+                                                 "finished_at": None}),
+                   read(**{**good, "changes_sha256": "0" * 64})],
+                  [None, good,
+                   "the usage scan is not finished. Run ml/ingest/run_us",
+                   "the usage scan was made for another changes.csv (sha"])
+
+            chg.to_csv(tmp / "changes.csv", index=False)
+            rel.to_csv(tmp / "releases.csv", index=False)
+            usage.to_csv(tmp / "usage.csv", index=False)
+
+            def command(*options):
+                """main(): how it ended, what it said, and what the
+                stand-in for the database was sent."""
+                real = db.connect, db.check_schema, sys.argv
+                conn, out, code = CountingLoad(1), io.StringIO(), 0
+                db.connect = lambda: Engine(conn)
+                db.check_schema = lambda c, lossy: CAPS_009
+                sys.argv = ["db.py", *options]
+                try:
+                    with contextlib.redirect_stdout(out):
+                        db.main()
+                except SystemExit as e:
+                    code = str(e.code)
+                finally:
+                    db.connect, db.check_schema, sys.argv = real
+                return code, out.getvalue(), conn
+
+            code, _, conn = command()
+            check("the command refuses such a scan before the database is "
+                  "asked, also in a dry run, and not with --no-usage",
+                  ("was made for another changes.csv" in code, conn.sql,
+                   "was made for another" in command("--dry-run")[0],
+                   command("--no-usage", "--dry-run")[0]),
+                  (True, [], True, 0))
+            digest = hashlib.sha256(
+                (tmp / "changes.csv").read_bytes()).hexdigest()
+            (tmp / "usage.json").write_text(json.dumps(
+                {**said, "changes_sha256": digest}))
+            code, text, _ = command("--dry-run")
+            check("the dry run of a good one says what the counts are from",
+                  (code, "  usage_index         2   from a scan of 1,467 "
+                   "packages for 2 module names;" in text), (0, True))
+            code, _, conn = command()
+            check("and the load is told of it",
+                  (code, conn.emptied),
+                  (0, {"found": ["alpha.f1", "zeta.x"]}))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> None:
     chg, rel = changes(), releases()
     check("load_releases collapses the duplicate delta 3.2.0 row",
@@ -1957,6 +2103,7 @@ def main() -> None:
     case_two_score_options()
     case_command()
     case_older_files()
+    case_scan()
 
     print("\n" + "=" * 60)
     if failures:

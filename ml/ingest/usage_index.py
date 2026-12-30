@@ -95,17 +95,42 @@ def scan_package(root: pathlib.Path, tracked: set[str]) -> set[str]:
     A set, not a list — within one package we do not care how many times.
     Files that will not parse (Python 2 relics, templates, fixtures full of
     deliberately broken syntax) are skipped; they cannot import anything.
+
+    So is a file whose expressions are nested too deep for the walk below:
+    the file, and not the package. Until 30 Dec 2026 one such file lost
+    all of sympy, executing, asttokens and basedpyright (NOTES §46).
     """
     found: set[str] = set()
     for py in root.rglob("*.py"):
+        v = UsageVisitor(tracked)
         try:
-            tree = ast.parse(py.read_text(encoding="utf-8", errors="ignore"))
+            v.visit(ast.parse(py.read_text(encoding="utf-8",
+                                           errors="ignore")))
         except (SyntaxError, ValueError, RecursionError):
             continue
-        v = UsageVisitor(tracked)
-        v.visit(tree)
         found |= v.used
     return found
+
+
+def modules_at(places) -> set[str]:
+    """The dotted names of the modules that lie at `places`, each the
+    place of a file below the folder it is imported from:
+    `google.cloud.storage` of google/cloud/storage/__init__.py."""
+    out = set()
+    for place in places:
+        parts = place.rsplit(".", 1)[0].split("/")
+        if parts[-1] == "__init__":
+            parts.pop()
+        if parts:
+            out.add(".".join(parts))
+    return out
+
+
+def is_own(symbol: str, own: set[str]) -> bool:
+    """Does `symbol` lie in one of the modules `own`?"""
+    parts = symbol.split(".")
+    return any(".".join(parts[:n]) in own
+               for n in range(1, len(parts) + 1))
 
 
 if __name__ == "__main__":
