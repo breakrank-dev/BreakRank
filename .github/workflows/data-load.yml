@@ -1,0 +1,304 @@
+name: Data load
+
+# Loads one run of "Data run" into one database. Started by hand, twice per
+# catch-up: the rehearsal first, then production, BOTH FROM THE SAME ARTIFACT.
+# Never on pull_request, never on push.
+#
+# The secret lives on the three steps that need the database and nowhere
+# else: not on the job, and not on any step that runs before the
+# requirements are installed. Nothing prints the URL or a piece of it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "The run ID of the Data run workflow (digits)"
+        required: true
+      target:
+        description: "Which database"
+        required: true
+        type: choice
+        options: [rehearsal, production]
+        default: rehearsal
+      dry_run:
+        description: "Validate and report, write nothing"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
+
+# ONE GROUP FOR BOTH WORKFLOWS. A load is never cut off by a newer start, and
+# never runs beside a run.
+concurrency:
+  group: breakrank-data
+  cancel-in-progress: false
+
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Each environment holds its own DATABASE_URL and its own
+    # EXPECTED_DB_HOST. Both are SECRETS: a step's env values are printed in
+    # the log, and a variable is not masked.
+    environment: ${{ inputs.target }}
+
+    steps:
+      - name: Refuse anything but main
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "a load runs from main only; this is $REF"; exit 1
+          fi
+          echo "ok: main"
+        shell: bash
+
+      - name: Check run_id
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          case "$RUN_ID" in
+            ''|*[!0-9]*) echo "run_id must be digits only, got '$RUN_ID'"; exit 1 ;;
+          esac
+          echo "ok: $RUN_ID"
+        shell: bash
+
+      - uses: actions/checkout@v4
+        with:
+          # The run's commit has to be here too, to compare ml/ and scripts/
+          # between it and the loader's. Everything is fetched at checkout, so
+          # the comparison below needs no credentials of its own.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the run is a successful Data run on main
+        id: therun
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+          WANT_PATH: .github/workflows/data-run.yml
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > "$RUNNER_TEMP/wf.json"
+          path=$(jq -r '.path' "$RUNNER_TEMP/wf.json")
+          status=$(jq -r '.status' "$RUNNER_TEMP/wf.json")
+          conclusion=$(jq -r '.conclusion' "$RUNNER_TEMP/wf.json")
+          branch=$(jq -r '.head_branch' "$RUNNER_TEMP/wf.json")
+          sha=$(jq -r '.head_sha' "$RUNNER_TEMP/wf.json")
+          bad=0
+          [ "$path" = "$WANT_PATH" ] || { echo "not a Data run: $path"; bad=1; }
+          [ "$status" = "completed" ] || { echo "not completed: $status"; bad=1; }
+          [ "$conclusion" = "success" ] || { echo "did not succeed: $conclusion"; bad=1; }
+          [ "$branch" = "main" ] || { echo "did not run on main: $branch"; bad=1; }
+          [ "$bad" -eq 0 ] || exit 1
+          echo "ok: $path, $conclusion, on $branch, at $sha"
+          echo "run_sha=$sha" >> "$GITHUB_OUTPUT"
+        shell: bash
+
+      - name: Download the run
+        uses: actions/download-artifact@v4
+        with:
+          # "data-run" is the good run's name. A run that did not finish is
+          # uploaded as INCOMPLETE-do-not-load and is not found here.
+          name: data-run
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: data
+
+      - name: Check the files are there and not empty
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          # A MISSING FILE MUST STOP THE JOB HERE. ml/db.py exits loudly
+          # without usage.csv, but three of these are read in silence:
+          #   usage.json   load_scan() returns None, the load goes ahead and
+          #                does not set to 0 the counts this scan did not
+          #                find, so an older scan's numbers stay in the table
+          #                beside the new ones;
+          #   packages.csv github_repo is written as null, with a note;
+          #   signatures.csv  load_signatures() returns None and the
+          #                parameter lists of migration 008 are not written.
+          want="usage.csv usage.json usage_packages.csv changes.csv
+                releases.csv run.json done.txt packages.csv"
+          if [ "$DRY_RUN" != "true" ]; then
+            # A real load writes the parameter lists or it writes none, and
+            # a run of the 500 packages always has them.
+            want="$want signatures.csv"
+          fi
+          bad=0
+          for f in $want; do
+            if [ ! -f "data/$f" ]; then
+              echo "missing: data/$f"; bad=1
+            elif [ ! -s "data/$f" ]; then
+              echo "empty:   data/$f"; bad=1
+            else
+              echo "ok:      data/$f ($(wc -c < "data/$f") bytes)"
+            fi
+          done
+          [ "$bad" -eq 0 ] || { echo "the run is not whole; nothing is loaded"; exit 1; }
+        shell: bash
+
+      - name: Refuse a partial run for a real load
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          # A trial run carries the same artifact name as a full one, and its
+          # check was made with --partial: only its own packages were judged
+          # against the data file. It may be rehearsed as a dry run, into
+          # either database, and never written to either.
+          whole=$(grep -cv '^[[:space:]]*#\|^[[:space:]]*$' ml/ingest/top_packages.txt)
+          asked=$(jq -r '.packages // 0' data/run.json)
+          echo "the run was started on $asked of the list's $whole packages"
+          if [ "$asked" -lt "$whole" ]; then
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "a dry run of a partial run: allowed, and nothing is written"
+            else
+              echo "a real load takes the whole list; this run has $asked of $whole"
+              exit 1
+            fi
+          fi
+        shell: bash
+
+      # BEFORE the secret is on any step.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install the requirements
+        run: python -m pip install -r requirements.txt
+
+      - name: Guard — the right database, under the right role
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          EXPECTED_DB_HOST: ${{ secrets.EXPECTED_DB_HOST }}
+          EXPECTED_DB_USER: breakrank_load
+        run: |
+          python - <<'PY'
+          import os, sys
+          from urllib.parse import urlsplit
+
+          url = os.environ.get("DATABASE_URL") or ""
+          want_host = os.environ.get("EXPECTED_DB_HOST") or ""
+          want_user = os.environ["EXPECTED_DB_USER"]
+          if not url:
+              sys.exit("DATABASE_URL is not set for this environment")
+          if not want_host:
+              sys.exit("EXPECTED_DB_HOST is not set for this environment")
+          try:
+              parts = urlsplit(url)
+              host, user = parts.hostname, parts.username
+          except ValueError:
+              # Never echo the value, not even a piece of it. Refusing here
+              # also keeps a URL SQLAlchemy cannot parse away from
+              # create_engine, which puts the string it choked on into its
+              # own error message.
+              sys.exit("DATABASE_URL could not be read as a URL")
+          wrong = [what for what, ok in (("the host", host == want_host),
+                                         ("the user", user == want_user))
+                   if not ok]
+          if wrong:
+              sys.exit(" and ".join(wrong) + " did not match")
+          print("ok")
+          PY
+        shell: bash
+
+      - name: Check the run against the table
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          EXPECTED_DB_HOST: ${{ secrets.EXPECTED_DB_HOST }}
+        run: |
+          # The host can reach the output through psycopg's own text when a
+          # connection fails ('connection to server at "<host>" ... failed').
+          # ml/ is not ours to change, so it is taken out on the way past.
+          # shell: bash means -o pipefail, so the exit code is the script's.
+          set -o pipefail
+          python scripts/check_table.py 2>&1 \
+            | sed -e "s|$EXPECTED_DB_HOST|<the database host>|g"
+        shell: bash
+
+      - name: Load
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          EXPECTED_DB_HOST: ${{ secrets.EXPECTED_DB_HOST }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -o pipefail
+          # --path-scores, and NOT --no-usage: this run has a usage scan of
+          # its own rows, and data/usage.json says which scan it is. The log
+          # is kept for the summary, so the host is taken out before it is
+          # written and not only before it is printed.
+          if [ "$DRY_RUN" = "true" ]; then
+            set -- --path-scores --dry-run
+          else
+            set -- --path-scores
+          fi
+          python ml/db.py "$@" 2>&1 \
+            | sed -e "s|$EXPECTED_DB_HOST|<the database host>|g" \
+            | tee "$RUNNER_TEMP/load.log"
+        shell: bash
+
+      # A mistake here must not turn a good load into a failed one.
+      - name: Summary
+        if: always()
+        continue-on-error: true
+        env:
+          TARGET: ${{ inputs.target }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          RUN_ID: ${{ inputs.run_id }}
+          RUN_SHA: ${{ steps.therun.outputs.run_sha }}
+          LOADER_SHA: ${{ github.sha }}
+        run: |
+          {
+            echo "## Data load"
+            echo
+            echo "- target: **$TARGET**"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "- **a dry run** — nothing was written"
+            else
+              echo "- **a real load**"
+            fi
+            echo "- run ID: \`$RUN_ID\`"
+            echo "- commit of the run: \`$RUN_SHA\`"
+            echo "- commit of the loader: \`$LOADER_SHA\`"
+            if [ -f data/run.json ]; then
+              whole=$(grep -cv '^[[:space:]]*#\|^[[:space:]]*$' ml/ingest/top_packages.txt)
+              asked=$(jq -r '.packages // "?"' data/run.json)
+              echo "- the run was started on $asked of the list's $whole packages"
+            fi
+            echo
+            echo "### The pipeline between the two commits"
+            echo
+            if [ -z "$RUN_SHA" ]; then
+              echo "The run's commit is not known: the check did not get that far."
+            elif [ "$RUN_SHA" = "$LOADER_SHA" ]; then
+              echo "The same commit: the loader is the code that made the run."
+            else
+              changed=$(git diff --name-only "$RUN_SHA" "$LOADER_SHA" -- ml scripts || true)
+              if [ -z "$changed" ]; then
+                echo "No file under \`ml/\` or \`scripts/\` differs."
+              else
+                echo "**Files under \`ml/\` or \`scripts/\` DIFFER between the"
+                echo "run's commit and the loader's. The run was made by other"
+                echo "code than the code loading it:**"
+                echo
+                echo '```'
+                echo "$changed"
+                echo '```'
+              fi
+            fi
+            echo
+            echo "### The loader's counts"
+            echo
+            if [ -s "$RUNNER_TEMP/load.log" ]; then
+              echo '```'
+              tail -n 40 "$RUNNER_TEMP/load.log"
+              echo '```'
+            else
+              echo "The loader did not run."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+        shell: bash
