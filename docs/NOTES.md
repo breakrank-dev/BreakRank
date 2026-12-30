@@ -15913,3 +15913,24 @@ is open to others.
 43 conditions were broken one at a time. Two breaks went unnoticed at
 first, empty lines counted as code and a long `__init__.py` asked like a
 short one. A case was added for each, and all 43 are noticed.
+
+### 48.9 The checks on the first machine (30 Dec)
+
+The nine test scripts were run once each on the first machine on
+30 Dec, in the foreground, from the repository root, at 1f6547a, the
+second commit of this branch, each with `PYTHONDONTWRITEBYTECODE=1
+.venv/bin/python -B` and the script's name. The last ended at 23:19 IST
+by that machine's clock.
+
+- scripts/test_ingest_fields.py: 65 checks of 65 in 1.7 seconds.
+- scripts/test_db_loader.py: 139 checks of 139 in 2.0 seconds.
+- scripts/test_usage_scan.py: 28 checks of 28 in 2.0 seconds.
+- scripts/test_ingest_held.py: 156 checks of 156 in 40.9 seconds.
+- scripts/test_ingest_run.py: 106 checks of 106 in 64.5 seconds.
+- scripts/test_ingest_wheel.py: 83 checks of 83 in 3.3 seconds.
+- scripts/test_check_run.py: 59 checks of 59 in 10.5 seconds.
+- scripts/test_check_table.py: 49 checks of 49 in 2.8 seconds.
+- scripts/test_next_bundle.py: 51 checks of 51 in 3.5 seconds.
+
+macOS 27.3.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
+database was used, and no ingest was run on that machine.
