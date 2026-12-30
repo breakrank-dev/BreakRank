@@ -63,6 +63,13 @@ Actions → **Data run** → Run workflow, from `main`.
 It takes a few hours: a trial took 77 minutes for the ingest and 9 to 21 for
 the scan. The job stops itself at 330 minutes.
 
+**Every start begins from zero.** The job gets a fresh runner with an empty
+`data/`, so nothing a previous start did is there to carry on from: a run that
+failed half way is done again whole, the ingest included. The pipeline's own
+resuming — `done.txt`, `written.json`, `usage_packages.csv` — works inside one
+job, which is what lets the scan's retry ask only for the packages it is still
+missing. It does nothing between two starts.
+
 The job summary ends with the **run ID**. That is what workflow B is given.
 
 A **trial** (fewer than 500) is checked with `--partial`, so only its own
@@ -119,13 +126,13 @@ before any of the three.
 | it stops at | what it means |
 |---|---|
 | **Check the input** | `packages` is not digits, or is below 1. `run_ingest.py` also refuses anything above the list's length |
-| **The ingest** | the run itself failed, or hit its 200-minute limit. `data/failures.csv` in the incomplete artifact says per package what went wrong. Rerunning resumes: finished packages are not done again |
+| **The ingest** | the run itself failed, or hit its 200-minute limit. `data/failures.csv` in the incomplete artifact says per package what went wrong. A new start begins from zero: the whole ingest again, however far this one got |
 | **Check the run** — `not_pinned` | the runner has the wrong griffe or Python. A `--catchup` run must word rows as the published file did |
-| **Check the run** — more than 5% could not be had | **a PyPI outage, not the packages.** `check_run.py`'s own limit. Wait and start the workflow again; the resume keeps what is done |
+| **Check the run** — more than 5% could not be had | **a PyPI outage, not the packages.** `check_run.py`'s own limit. Wait, then start the workflow again from zero — the whole ingest included |
 | **Check the run** — `row_differs`, `verdict_differs` | the run disagrees with the published data file about a release it already holds. **Not a workflow problem.** Both sides look at it, and keeping what is held means naming it in `ml/ingest/accepted_releases.txt` |
 | **Check the run** — `not_every_package` | should not happen: a trial is checked with `--partial` automatically. If it does, `top_packages.txt` and the run disagree about the list |
-| **The usage scan** — exit 1, twice | more than 5% of the 1,500 could not be had, on the first try and again five minutes later. An outage. The counts would be missing users, so the job fails. Start the workflow again later: the scan resumes and asks only for what is still missing |
-| **The usage scan** — "Could not download the package list" | `hugovk.dev` and `raw.githubusercontent.com` are both unreachable. Not the 5% rule, and no retry |
+| **The usage scan** — exit 1, twice | more than 5% of the 1,500 could not be had, on the first try and again five minutes later. An outage. The counts would be missing users, so the job fails. The retry inside the job asked only for the packages it was still missing; a new start repeats everything, the ingest included, so wait until PyPI is well |
+| **The usage scan** — "Could not download the package list" | `hugovk.dev` and `raw.githubusercontent.com` are both unreachable, so the scan has no list of packages to work on. Not the 5% rule, but an uncaught error ends with code 1 too, so the job does wait five minutes and ask once more before it fails |
 
 ### Data load
 
