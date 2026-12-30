@@ -15643,3 +15643,273 @@ by that machine's clock.
 
 macOS 27.3.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
 database was used, and no ingest was run on that machine.
+
+## 48. moved_to: the check by hand and a narrower rule; two points on the usage scan (29 and 30 Dec)
+
+A row that says a name is gone can also name the place where the name is
+now (`moved_to`, 43.3). It is a guess from names. 44.16 says how the
+guesses are checked before the site may show one, and sets the mark: at
+most 2 of 109 moves may be wrong. Six count as wrong, so the guess alone
+is never loaded. The rule is narrower from now on: a place can be sent
+only where the definition stands there word for word as it was. In the
+newest run of all 500 packages that is 121 of 299 names.
+
+The narrower rule came out of the cases that were read. So it has to
+pass a check of its own, and 48.3 writes down the terms of that check
+before anyone has read for it. Until then nothing is sent:
+`LOAD_MOVED_TO` stays False, for the load of January too.
+
+48.6 and 48.7 are the two points of the API side's review of #57, on the
+usage scan.
+
+### 48.1 What was read, and what the readers found
+
+**The script first** (step 1 of 44.16). The 109 moves are 323 names. The
+newest full run (45.4) makes two moves that are not among them, of three
+names in pycryptodome 4.0.0 and pymupdf 1.26.5, and they were taken in.
+Of the 326 names 130 have the same text at the new place, in more than
+one line, and count as right. That left 196 names to be read, in 96
+moves.
+
+**Then six moves before all others.** Side by side, the texts of six
+moves looked like two different things. Three wrong ones among them are
+enough to miss the mark, and then the rest need not be read. So before
+the 96 were shared out, both readers were given these six, as five
+cases, with the code at both places and what else the source shows. They
+knew why these had been picked, and that they were taken for wrong. Each
+answered before he had seen the other's answers.
+
+| case | the name that is gone | the place named | Reader A | Reader B |
+|---|---|---|---|---|
+| 1 | fastmcp-slim 4.2.0 `fastmcp.skills.models.Skill`; the same in fastmcp 4.2.0, two moves | `fastmcp.skills.skill.Skill` | wrong | wrong |
+| 2 | litellm 1.112.0 `litellm.tracing` | `litellm.proxy.control_plane.common.tracing` | wrong | wrong |
+| 3 | litellm 1.112.0 `litellm.proxy.lens` | `litellm.integrations.lens` | wrong | wrong |
+| 4 | modal 1.6.0 `modal.cli.cluster` | `modal.cluster` | wrong | wrong |
+| 5 | shapely 2.1.0 `shapely.geometry.conftest` | `shapely.conftest` | wrong | cannot tell |
+
+What the sources show:
+
+1. The old class is still in `models.py`, under a new name, `MCPSkill`.
+   The `Skill` in `skill.py` is a new class. Both readers say so.
+2. The folder went to `litellm/integrations/lens/`, with the same files.
+   The place named is one file of another thing. Both readers say so.
+3. The folder's code is one level deeper, in
+   `litellm/integrations/lens/proxy/`, as both readers say. The place
+   named holds what was `litellm.tracing` before.
+4. The old file had two commands, `modal cluster list` and
+   `modal cluster shell`. The place named is a new class. The five cases
+   did not say where the commands went, as Reader A noted. They are
+   gone: no file of the command line of 1.6.0 has them, and nothing
+   registers them.
+5. The old file had one fixture, which gave the doctests a `LineString`.
+   The new file was shown cut before its end. Both readers noted that,
+   and for Reader B it left the case open. The rest of it was looked
+   through since, and all of 2.1.0: the fixture is nowhere.
+
+**So the mark is missed.** Five moves are wrong for both readers, and 2
+of the 109 were allowed. The sixth is wrong for one and open for the
+other, and cannot tell counts as wrong (44.16), which makes six. This
+does not say how often the guess is wrong. The six were looked for
+because they looked wrong, and of the other moves with a name to read,
+88 of the 109 and the two new ones, no reader has judged one.
+
+### 48.2 The narrower rule
+
+A place is found as before (43.3, 44.16): the old version declares one
+object of the name and kind at module level, the new one declares one,
+under the same top-level module and not at a private place. Beside it a
+run now writes `moved_to_same_text`. It is True if the definition at the
+new place is, word for word, the one that is gone, and is more than one
+line of code. For a function or a class the text is from its first
+decorator to its last line, for a module the whole file. The spaces at
+the end of a line are no difference, nor is the indentation all lines
+share, since a function can come to stand in a `try:`. Empty lines and
+comments do not count as lines of code: a file with nothing but a
+licence in it is the same in every folder. When the switch is on, the
+loader sends a `moved_to` only with a True beside it.
+
+**What it costs.** A definition that moved and was changed on its way is
+not named any more, and neither is a constant of one line: 178 of the
+299 names. Many of these places will be right. `running_statistics` of
+more-itertools 11.0.2 moved together with three others that are named,
+and is not named because one letter of its docstring was corrected. The
+site says nothing there, as it does today. A wrong place is worse than
+none, as the API side put it on 27 Dec.
+
+### 48.3 The check of the narrower rule: what is read, and the mark
+
+Written on 30 Dec, before anyone has read for it, and agreed by both
+sides on the same day. 44.16 has it that a changed rule is read on moves
+that were not read for the one before, and the API side asked for the
+same: a fresh sample, drawn at random, with the mark set before either
+reader looks.
+
+**When.** After the load of January, on the files of the catch-up's run.
+
+**What is read.** Every move with a True in `moved_to_same_text`, by one
+of its names, drawn at random. In the run of 48.5 that would be 26
+names, for 121 in 26 moves of 13 packages. A sample of the names alone
+would be mostly one move of numba, which has 76 of them. None of the six
+moves of 48.1 is among the 26. The 29 shortest texts, of two to four
+lines, were looked at while the rule was made, but not by the readers.
+
+**The draw** is made once, with the seed 20261230:
+
+    import random
+    import pandas as pd
+    rows = pd.read_csv("changes.csv", dtype=str, keep_default_na=False)
+    rows = rows[(rows.kind == "OBJECT_REMOVED")
+                & (rows.moved_to_same_text == "True")]
+    moves = {}
+    for r in rows.itertuples():
+        moves.setdefault(
+            (r.package, r.version_from, r.version_to,
+             r.symbol.rpartition(".")[0], r.moved_to.rpartition(".")[0]),
+            []).append(r.symbol)
+    draw = random.Random(20261230)
+    drawn = [draw.choice(sorted(names))
+             for _, names in sorted(moves.items())]
+
+**Who reads what.** In the order of `drawn`, Reader A reads the first,
+the third, the fifth and so on, and Reader B the second, the fourth, the
+sixth and so on.
+
+**How.** For each name both definitions are shown whole, with their
+files and what stands around them. Nothing is cut this time. What counts
+as right is said in 44.16: a reader who is sent there finds the thing he
+was looking for. The answer is right, wrong or cannot tell, and cannot
+tell counts as wrong.
+
+**The mark.** None may be wrong. If one is, the switch stays off.
+
+**What it can say.** Of the places in the table every move will have
+been read, by one name. Of those that later nights bring it says less:
+with none wrong of 26, up to 11 in 100 could still be (at 95%).
+
+**After it.** The switch is a pull request of its own. Then the files of
+the catch-up are loaded once more, and its rows get their places. No
+release has to be analysed again, as long as the run's files are kept.
+
+### 48.4 Files from before, and what the API needs
+
+`changes.csv` has one column more, at its end. So a folder that was
+begun without it is not carried on (the header is compared, as with
+every column that was added). A run that was made and finished before
+can still be checked and loaded: it says of no place that the text is
+the same. The catch-up therefore does not have to wait for this part.
+But a release that was analysed without the column can get its place
+only when it is analysed again, so it is better to have this part in
+before.
+
+There is no migration, and the API already has the sentence for it. The
+line on `moved_to` in `docs/api-contract.md`, which says that the key is
+not loaded yet, stays true.
+
+### 48.5 On real packages, and on a real PostgreSQL
+
+**The run.** The 39 packages for which the newest full run names a place
+were run again on 30 Dec with this code. The other 461 have no place in
+any row, so their cells in the new column are empty, and they were not
+run again. Nine releases had come out since. 5,812 pairs of releases are
+in both runs. Their 56,805 rows and 9,301 parameter lists are the same
+but for the new column and one count: `prior_breaks_in_module` goes by
+the releases before a pair, and in graphql-core one of the new ones has
+come in between.
+
+| | names | moves | releases | packages |
+|---|---|---|---|---|
+| a place is named (`moved_to`) | 299 | 100 | 61 | 39 |
+| the text there is the same (`moved_to_same_text`) | 121 | 26 | 19 | 13 |
+
+None of the six moves of 48.1 has a True. The differ's answer for the
+295 names outside the 44 packages was held against the script of 48.1,
+which reads the files with Python's own parser: 292 agree. The other
+three are names of more-itertools, which has a stub file beside the
+code, so that the script found each defined twice and left it to be
+read. Both files say the same at the new place, and the True is right.
+After this run the code was given one more guard: a place that cannot be
+looked up gives False, so that a hint never costs the comparison of a
+whole release. 13 of the packages were run again with it, and came out
+the same.
+
+**The table.** A PostgreSQL 16 that held the catch-up and a real night
+on top of it was loaded once more, as the load role that may only add
+and update. The files were those of the catch-up, with the new column
+from the run above. With the switch as it is, nothing changed in any
+table. With the switch on, in a copy of the code, 121 rows got a
+`moved_to`, all of them on `OBJECT_REMOVED`, and nothing else changed in
+any table. Loading them again changed nothing, and
+`check_table.py --no-run` passed against the data file of that night.
+Then the API was asked for the 19 releases, with its limit of 100 rows
+lifted for this: its sentence names the place for all 121, and it names
+none for the six moves of 48.1. So the places can be added after nights
+have been loaded.
+
+### 48.6 The usage scan: a folder shared below the top one
+
+The API side asked in its review of #57 whether packages also share a
+folder one level down, `google/cloud/` or `dbt/adapters/`, and whether
+their use of each other is missed there. Since 46.2 a package's top
+folder was asked whether others may put modules into it, and only that.
+
+The installed files of the 1,500 packages were looked through on 30 Dec,
+three folders deep. Ten packages have an `__init__.py` below the top one
+that says others may add to it. `google/cloud/` is not one of them: 30
+packages have modules in it and none an `__init__.py`, so it is nobody's
+own, and their use of each other was counted. `dbt/adapters/` is one,
+but dbt-adapters is alone in it among the 1,500. Two are really shared
+there: `dbt/include/` by dbt-core and dbt-adapters, `opencensus/common/`
+by opencensus and opencensus-context.
+
+So it does happen, and every `__init__.py` is asked now, at any depth.
+The nearest folder decides whose a name is: `azure.eventhub` is
+azure-eventhub's own, and `azure.eventhub.extensions` inside it is open
+to others. What a file says is read in the archive, which is here
+already. Only where the archive lacks the file, or has it in another
+size, is it read from the wheel on PyPI.
+
+The scan of the 1,500 was made again, in 8 minutes as before. Seven uses
+came in that had been taken for a package's own: six of azure-eventhub,
+which uses the packages that add a checkpoint store to it, and one of
+dbt-core, of a name of dbt-adapters. None went. No row of the run has
+another count by it.
+
+**What is still not seen.** A folder can be shared without a word.
+`azure/monitor/opentelemetry/` has an ordinary `__init__.py` of
+azure-monitor-opentelemetry, and the exporter has its modules inside.
+The 26 names of the exporter that it uses are taken for its own, and so
+is one that azure-core uses of azure-core-tracing-opentelemetry. No row
+is touched today: the two packages that are used are not among the 500.
+They are number 767 and 990 of the list, so this has to be settled
+before the packages after the first 500 are scanned. It takes each
+package's files held against all the others'.
+
+### 48.7 A sha256 for the counts
+
+`usage.json` has the sha256 of `usage.csv` now, written when the scan
+ends. The loader refuses counts that are not that file. A file that was
+cut off on its way has fewer names, and every name it lacks would have
+been set to 0 as one that nobody uses (46.3). A scan from before, which
+does not say it, is refused as well. So is a run's folder with counts
+and no `usage.json`: those were loaded, and an older scan's counts
+stayed beside them. `next_bundle.py` asks for the same file before it
+makes a data file from the counts.
+
+### 48.8 The tests
+
+`scripts/test_ingest_fields.py` has 65 checks now, 139 are in
+`scripts/test_db_loader.py` and 28 in `scripts/test_usage_scan.py`. A
+small package with thirteen names that went elsewhere, each in another
+way, goes through the real differ: for five the text is the same. The
+expected values were written down before the code ran on them. One was
+wrong, about griffe and not about the rule: it does not read a folder
+without an `__init__.py` below a package, so nothing of such a folder
+can be missing. That case now has an empty `__init__.py`. The loader's
+side is tested with the switch as it is, and with the switch on. For the
+scan three packages were added to the small PyPI of its test: two that
+share a folder below a shared one, and one with a folder of its own that
+is open to others.
+
+43 conditions were broken one at a time. Two breaks went unnoticed at
+first, empty lines counted as code and a long `__init__.py` asked like a
+short one. A case was added for each, and all 43 are noticed.
