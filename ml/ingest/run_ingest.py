@@ -112,11 +112,20 @@ A release named on the reviewed list (ml/ingest/accepted_releases.txt)
 that the data file holds with a verdict is not analysed again by
 --catchup either: what is held for it stays. It is read as the release
 the next one is compared with, and it is in held_left.csv with the
-reason `reviewed` (NOTES §44.11).
+reason `reviewed` (NOTES §44.11). A release whose held verdict both
+sides have taken back (ml/ingest/taken_back.txt) is one the data file
+holds as unknown, or as analysis_failed: a run takes it as that, and
+finds a verdict for it anew (NOTES §45).
 
 A chain longer than --versions is worked through one window of
 --versions releases at a time, so that no more than a window and one
 release are unpacked at once (NOTES §44.8).
+
+WHAT IS COMPARED IS WHAT PIP INSTALLS (NOTES §45). The modules of a
+release are read off its wheel's list of files, and looked for in its
+source archive. Where the archive does not have them, the wheel's own
+Python files are read in its place. A release without a wheel is read
+from its archive, by what its folders are called.
 
 Both need the griffe and the Python the data file was made with
 (PINNED_GRIFFE, PINNED_PYTHON): another griffe words some rows another
@@ -141,19 +150,22 @@ import sys
 import tempfile
 import threading
 import time
+import typing
 
 import pandas as pd
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from ml.ingest.api_extract import diff_series, resolve_layout  # noqa: E402
+from ml.ingest.api_extract import (Layout, diff_series,  # noqa: E402
+                                   holds_installed, installed_modules,
+                                   module_at, resolve_layout)
 from ml.ingest.download import (HELD_CHAIN, NotReached,  # noqa: E402
                                 download_and_extract, held_chain,
-                                list_releases_with_meta,
-                                plan_releases)
+                                installed_files, list_releases_with_meta,
+                                open_wheel, plan_releases)
 from ml.ingest.packages import (get_accepted_releases,   # noqa: E402
-                                get_fixed_packages)
+                                get_fixed_packages, get_taken_back)
 
 # Where a run writes when no --out is given.
 DATA = pathlib.Path("data")
@@ -466,6 +478,10 @@ def cut_back(files: RunFiles) -> dict[str, int]:
     return cut
 
 
+# For how many seconds a run asks again for a folder that is taken.
+LOCK_WAIT_S = 2
+
+
 def lock_folder(files: RunFiles):
     """
     Take the folder for this run. Returns (the open lock file, "") or
@@ -477,13 +493,21 @@ def lock_folder(files: RunFiles):
     file in the folder and is held for as long as that file is open:
     the life of the process. It needs no clearing up: a run that is
     killed lets go of it with its last breath, and the file that stays
-    behind says nothing by being there.
+    behind says nothing by being there. Only a child that was being
+    started in that moment has it open a little longer, until it is a
+    program of its own. So the folder is asked for again for a moment.
     """
     files.out.mkdir(parents=True, exist_ok=True)
     f = open(files.lock, "a+", encoding="utf-8")
-    try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    until = time.monotonic() + LOCK_WAIT_S
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            if time.monotonic() < until:
+                time.sleep(0.05)
+                continue
         f.seek(0)
         holder = f.read().strip()
         f.close()
@@ -621,10 +645,16 @@ def read_held(path: pathlib.Path) -> dict:
 
         {"path": the file, "sha256": of its bytes,
          "as_of": the newest release date in it, YYYY-MM-DD,
-         "statuses": {package: {version: status}}}
+         "statuses": {package: {version: status}},
+         "taken_back": the lines of ml/ingest/taken_back.txt for this
+                       file, "package version status", sorted}
+
+    A release on that list has the status the list gives it, not the one
+    in the file.
 
     Raises ValueError, with a sentence, when the file is not there, is
-    not such a file, or holds no dated release.
+    not such a file, or holds no dated release, and when the list takes
+    back a verdict the file does not hold.
     """
     path = pathlib.Path(path)
     if not path.is_file():
@@ -646,9 +676,21 @@ def read_held(path: pathlib.Path) -> dict:
     as_of = max((str(day)[:10] for _, _, _, day in rows if day), default="")
     if not as_of:
         raise ValueError(f"{path} holds no release with a date")
-    return {"path": str(path),
-            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            "as_of": as_of, "statuses": statuses}
+    sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+    taken_back = get_taken_back(sha256)
+    for (package, version), now in taken_back.items():
+        if statuses.get(package, {}).get(version) not in VERDICTS:
+            raise ValueError(f"taken_back.txt names {package} {version}, "
+                             f"and {path} holds no verdict for it")
+        statuses[package][version] = now
+    return {"path": str(path), "sha256": sha256, "as_of": as_of,
+            "statuses": statuses, "taken_back": taken_back_lines(taken_back)}
+
+
+def taken_back_lines(taken_back: dict) -> list[str]:
+    """The list (packages.get_taken_back) as run.json has it."""
+    return sorted(" ".join((*release, now))
+                  for release, now in taken_back.items())
 
 
 def reviewed_by_package(accepted, statuses: dict | None = None) -> dict:
@@ -687,7 +729,8 @@ def run_info(held: dict, packages: int, versions: int) -> dict:
             "packages": packages, "versions": versions,
             "griffe": importlib.metadata.version("griffe"),
             "python": ".".join(str(n) for n in sys.version_info[:3]),
-            "reviewed": reviewed_lines(held)}
+            "reviewed": reviewed_lines(held),
+            "taken_back": held["taken_back"]}
 
 
 def begun_otherwise(files: RunFiles, held: dict | None) -> str | None:
@@ -708,7 +751,8 @@ def begun_otherwise(files: RunFiles, held: dict | None) -> str | None:
     The same for the reviewed list: a release named there that the
     dataset holds with a verdict is not analysed again, so a folder
     begun before a line was added and carried on after it would hold
-    packages done under both lists.
+    packages done under both lists. And for the list of verdicts that
+    are taken back.
     """
     if not files.done.exists():
         return None
@@ -716,8 +760,9 @@ def begun_otherwise(files: RunFiles, held: dict | None) -> str | None:
         before = json.loads(files.info.read_text(encoding="utf-8"))
         begun = (before.get("mode", ""), before.get("held_sha256", ""))
         lines = before.get("reviewed", [])
+        taken = before.get("taken_back", [])
     except (OSError, ValueError):
-        begun, lines = ("", ""), []
+        begun, lines, taken = ("", ""), [], []
     now = ("", "") if held is None else (
         "new_only" if held["new_only"] else "catchup", held["sha256"])
     if begun == now:
@@ -726,6 +771,11 @@ def begun_otherwise(files: RunFiles, held: dict | None) -> str | None:
                     f"has changed since the run in {files.out} was begun "
                     f"(lines a run reads: {len(lines)} then, "
                     f"{len(reviewed_lines(held))} now)")
+        if held is not None and taken != held["taken_back"]:
+            return (f"the list of verdicts that are taken back "
+                    f"(ml/ingest/taken_back.txt) has changed since the run "
+                    f"in {files.out} was begun ({len(taken)} then, "
+                    f"{len(held['taken_back'])} now)")
         return None
     said = {"": "without --catchup or --new-only", "catchup": "with --catchup",
             "new_only": "with --new-only"}
@@ -912,6 +962,123 @@ def process_package(
         shutil.rmtree(own, ignore_errors=True)
 
 
+class Unpacked(typing.NamedTuple):
+    """
+    One release on disk, as a comparison can read it.
+
+    `archive` is its source archive, `wheel` the Python files of its
+    wheel, or None when they were not fetched. `fits` says that the
+    archive holds what pip installs; of a release that has no wheel
+    nothing else is known, and it fits.
+    """
+    archive: Layout
+    wheel: Layout | None
+    fits: bool
+
+    def read(self, installed: bool) -> Layout | None:
+        """Where it is read from: its archive or, when the files as
+        `installed` are wanted, its wheel. None if it has none."""
+        return self.wheel if installed else self.archive
+
+
+def fetch_wheel(r: dict, dest: pathlib.Path, name: str) -> Layout:
+    """The Python files of a release's wheel, unpacked below `dest` as
+    pip installs them: only those, and only of the modules that are
+    compared. Raises NotReached when a piece of it did not come."""
+    root = dest / r["wheel"]["filename"].removesuffix(".whl")
+    with open_wheel(r["wheel"]) as wheel:
+        files = installed_files(wheel.namelist())
+        modules, _ = installed_modules(files, name)
+        for place, inside in files.items():
+            if module_at(place) in modules:
+                (root / place).parent.mkdir(parents=True, exist_ok=True)
+                (root / place).write_bytes(wheel.read(inside))
+    return Layout(root, modules)
+
+
+def with_wheel(had: Unpacked, r: dict, dest: pathlib.Path,
+               name: str) -> Unpacked:
+    """The same release with its wheel's files beside its archive."""
+    return had._replace(wheel=fetch_wheel(r, dest, name))
+
+
+def fetch_release(r: dict, dest: pathlib.Path, name: str) -> Unpacked:
+    """
+    One release, downloaded and unpacked below `dest`, and what to
+    compare of it (NOTES §45).
+
+    THE WHEEL SAYS WHAT IS COMPARED, THE ARCHIVE IS WHERE IT IS READ. An
+    archive does not say which of its folders is the package, and
+    resolve_layout can only guess it from their names. So the guess is
+    held against the wheel's list of files. If the folder holds what is
+    installed, it is the package, and the modules read in it are those
+    that pip installs. If it does not, the wheel's own files are read.
+
+    Raises NotReached when the archive or the wheel did not come: what
+    this release is compared by cannot be known then.
+    """
+    path = download_and_extract(r["url"], dest)
+    if path is None:
+        raise RuntimeError("could not work out the sdist layout")
+    archive = Layout(*resolve_layout(path, name))
+    if not r.get("wheel"):
+        return Unpacked(archive, None, True)
+    with open_wheel(r["wheel"]) as wheel:
+        modules, own = installed_modules(installed_files(wheel.namelist()),
+                                         name)
+    if holds_installed(archive.root, own):
+        return Unpacked(Layout(archive.root, modules), None, True)
+    return Unpacked(archive, fetch_wheel(r, dest, name), False)
+
+
+class NotOfOneKind(RuntimeError):
+    """A pair that cannot be read from two archives nor from two wheels."""
+
+
+def one_kind(segment: list[tuple[str, Unpacked]]
+             ) -> list[list[tuple[str, Layout | None]]]:
+    """
+    A run of neighbouring releases in pieces, for diff_series: in each
+    piece every release is read from its source archive, or every one
+    from its wheel.
+
+    LIKE IS COMPARED WITH LIKE. A pair is read from the two wheels when
+    one of its releases needs that. An archive beside a wheel would show
+    files as gone that no release ever installed, or that are only
+    written when a wheel is built. So where the kind changes, the
+    release between is in both pieces, read once from each.
+
+    A pair that needs the wheels and lacks one of them is a piece of its
+    own, and there is nothing to read in it: two times None.
+    """
+    pieces: list[tuple[bool | None, list]] = []
+    for (older, a), (newer, b) in zip(segment, segment[1:]):
+        installed = not (a.fits and b.fits)
+        old, new = a.read(installed), b.read(installed)
+        if old is None or new is None:
+            pieces.append((None, [(older, None), (newer, None)]))
+            continue
+        if not pieces or pieces[-1][0] != installed:
+            pieces.append((installed, [(older, old)]))
+        pieces[-1][1].append((newer, new))
+    return [piece for _, piece in pieces]
+
+
+def compare(name: str, segment: list[tuple[str, Unpacked]],
+            signatures: dict, history: dict):
+    """The pairs of a run of neighbouring releases, as diff_series
+    yields them: the two versions, and the rows or the error."""
+    for piece in one_kind(segment):
+        (older, old), (newer, _) = piece[:2]
+        if old is None:
+            yield older, newer, NotOfOneKind(
+                "one of the two has no wheel, and the source archive of "
+                "the other does not hold what pip installs")
+        else:
+            yield from diff_series(name, piece, signatures=signatures,
+                                   module_history=history)
+
+
 def limit_for(timeout_s: int, n_releases: int, n_versions: int) -> int:
     """The seconds a package may take: `timeout_s` for every window of
     `n_versions` releases its chain holds, a begun window counting as a
@@ -1066,9 +1233,25 @@ def _process_package(
                      "status": status, "n_changes": n_changes,
                      "version_from": version_from})
 
+    def collect(futures: dict, have: dict, not_reached: dict) -> None:
+        """What the futures bring, by release, into `have`. A release for
+        which one raises is not had, and gets a failure row."""
+        for future in cf.as_completed(futures):
+            version = futures[future]["version"]
+            try:
+                have[version] = future.result()
+            except Exception as e:
+                have.pop(version, None)
+                failures.append({"package": name, "stage": "download",
+                                 "detail": version,
+                                 "error_type": type(e).__name__,
+                                 "message": said(e)})
+                if isinstance(e, NotReached):
+                    not_reached[version] = failures[-1]
+
     window = max(2, n_versions)
     carry = None                # the last release of the window before,
-    carry_path = None           # when it was had, and where it is unpacked
+    carried_as = None           # when it was had, and what it was read from
     paired = False              # whether it was compared there
     no_file: dict = {}          # the failure row of the release before,
                                 # when its file could not be fetched
@@ -1089,31 +1272,38 @@ def _process_package(
         # connections is 72 at once, and the Day-3 usage scan showed a burst
         # of failures late in a 1,500-package run that looked a lot like PyPI
         # throttling. Four is a speedup; seventy-two is a rate limit.
-        paths: dict[str, pathlib.Path] = {}
+        have: dict[str, Unpacked] = {}
+        if carry is not None:
+            have[carry["version"]] = carried_as
         not_reached: dict[str, dict] = {}
         dl = cf.ThreadPoolExecutor(max_workers=DOWNLOAD_THREADS)
         try:
-            futs = {dl.submit(download_and_extract, r["url"],
-                              base / r["version"]): r
-                    for r in chunk if r["url"]}
-            for fut in cf.as_completed(futs):
-                r = futs[fut]
-                try:
-                    p = fut.result()
-                    if p is None:
-                        raise RuntimeError("could not work out the sdist layout")
-                    paths[r["version"]] = p
-                except Exception as e:
-                    failures.append({"package": name, "stage": "download",
-                                     "detail": r["version"],
-                                     "error_type": type(e).__name__,
-                                     "message": said(e)})
-                    if isinstance(e, NotReached):
-                        not_reached[r["version"]] = failures[-1]
+            collect({dl.submit(fetch_release, r, base / r["version"],
+                               name): r for r in chunk if r["url"]},
+                    have, not_reached)
+            # A pair one of whose releases is read from its wheel is read
+            # from two (one_kind), so the other one's is fetched as well.
+            line = ([carry] if carry is not None else []) + chunk
+            beside = {r["version"]: r for pair in zip(line, line[1:])
+                      if all(x["version"] in have for x in pair)
+                      and not all(have[x["version"]].fits for x in pair)
+                      for r in pair
+                      if r.get("wheel") and have[r["version"]].wheel is None}
+            collect({dl.submit(with_wheel, have[r["version"]], r,
+                               base / r["version"], name): r
+                     for r in beside.values()}, have, not_reached)
         finally:
             # wait=False so a package timeout is not held up by in-flight
             # downloads finishing on their own schedule.
             dl.shutdown(wait=False, cancel_futures=True)
+
+        # The release kept from the window before, whose wheel was wanted
+        # now and did not come: the pair with it cannot be compared, as
+        # if the window had begun after a release that was not had.
+        if carry is not None and carry["version"] not in have:
+            no_file = not_reached.get(carry["version"], {})
+            shutil.rmtree(base / carry["version"], ignore_errors=True)
+            carry = None
 
         # WHERE THE CHAIN STOPS FOR THIS RUN (NOTES §44.2). A new release
         # whose file could not be fetched is not a failed one: the next
@@ -1132,7 +1322,7 @@ def _process_package(
                 (no_file or before)["message"] += (
                     f"; {len(waiting)} new release(s) wait for the next run")
                 for w in chunk[i:]:
-                    paths.pop(w["version"], None)
+                    have.pop(w["version"], None)
                 chunk, last_window, ends = chunk[:i], True, True
                 break
 
@@ -1141,30 +1331,32 @@ def _process_package(
         # chain has a stated cause rather than being inferred from a silence.
         # When every download failed, that is each version of the window.
         for r in chunk:
-            if r["version"] not in paths:
+            if r["version"] not in have:
                 failed(r, "download_failed")
 
         # --- stage 3: what is this thing actually called when you import it?
         # The PyPI name and the import name disagree for ~30% of packages
-        # (typing-extensions -> typing_extensions, pyyaml -> yaml). Looked
-        # for in the newest version of the window we managed to download.
-        # Without one, nothing of the window can be compared.
-        if paths:
-            order = [r["version"] for r in chunk]
-            newest = max(paths, key=order.index)
-            _root, modules = resolve_layout(paths[newest], name)
-            if not modules:
+        # (typing-extensions -> typing_extensions, pyyaml -> yaml), so it
+        # was looked up when the release was fetched. Asked here of the
+        # newest version of the window we managed to download. If that
+        # one has no module, nothing of the window can be compared.
+        came = [r for r in chunk if r["version"] in have]
+        if came:
+            newest = have[came[-1]["version"]]
+            if not newest.read(not newest.fits).modules:
                 failures.append({"package": name, "stage": "resolve_module",
-                                 "detail": newest,
+                                 "detail": came[-1]["version"],
                                  "error_type": "NoPythonModule",
                                  "message": "no importable module in the "
                                             "sdist — compiled-only or not a "
-                                            "Python package"})
-                for r in chunk:
-                    if r["version"] in paths:
-                        failed(r, "no_module")
-                        shutil.rmtree(base / r["version"], ignore_errors=True)
-                paths = {}
+                                            "Python package"
+                                 if newest.fits else
+                                 "pip installs no Python module of this "
+                                 "release that can be imported"})
+                for r in came:
+                    failed(r, "no_module")
+                    del have[r["version"]]
+                    shutil.rmtree(base / r["version"], ignore_errors=True)
 
         # --- stage 4: diff consecutive pairs ------------------------------
         # One pass down the version chain, parsing each version once instead
@@ -1178,9 +1370,6 @@ def _process_package(
         # rests on (anything introduced in 2.1.1 would be misattributed to
         # 2.1.2). So split the releases into unbroken runs and diff each run
         # separately. The release kept from the window before stands first.
-        have = dict(paths)
-        if carry is not None:
-            have[carry["version"]] = carry_path
         segments, alone, current = [], [], []
         for r in ([carry] if carry is not None else []) + chunk + [None]:
             if r is not None and r["version"] in have:      # None closes
@@ -1193,7 +1382,7 @@ def _process_package(
             current = []
         carried = carry["version"] if carry is not None else None
         last = chunk[-1]["version"] if chunk else None
-        waits = last in paths and not last_window
+        waits = last in have and not last_window
 
         # A release with none beside it is compared with nothing and has
         # no row, as before. A held one is written down as left. Two of
@@ -1237,8 +1426,7 @@ def _process_package(
                 history = {}            # a new run: nothing happened before it
 
             lists: dict = {}
-            for vf, vt, found in diff_series(name, segment, signatures=lists,
-                                             module_history=history):
+            for vf, vt, found in compare(name, segment, lists, history):
                 if vt in reviewed:
                     leave(vt, "reviewed")
                     continue
@@ -1283,10 +1471,10 @@ def _process_package(
             if not (waits and version == last):
                 shutil.rmtree(base / version, ignore_errors=True)
         if waits:
-            carry, carry_path = chunk[-1], paths[last]
+            carry, carried_as = chunk[-1], have[last]
             paired = any(segment[-1][0] == last for segment in segments)
         else:
-            carry, carry_path, paired = None, None, False
+            carry, carried_as, paired = None, None, False
         if ends:
             break
 

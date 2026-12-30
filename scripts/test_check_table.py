@@ -46,6 +46,13 @@ What is expected:
                      data file (what became of the releases without a
                      verdict is listed), and the same run again changes
                      nothing.
+  verdicts that      ml/ingest/taken_back.txt names two releases: while
+  are taken back     the table has one of them as the data file does, the
+                     load stops. It does not once they are taken back,
+                     nor when a load has made something else of them
+                     since. The statement that takes them back names each
+                     with what the file has for it, and how many rows and
+                     releases it must find.
   the command        reads the table in a read-only transaction, sends
                      nothing but SELECTs after that, and ends with 0 or
                      1 and check_table.json. The same run written
@@ -543,6 +550,29 @@ class Engine:
         return self.conn
 
 
+def run_command(held_path, folder, table, lists=0):
+    """The command on a run's folder, with `table` for the database:
+    (exit code, what was printed, the connection)."""
+    caps = {"version_from": True, "sub_target": True, "inherited_by": True,
+            "signatures": True}
+    conn = Conn(table, lists)
+    real = (db.connect, db.check_schema, sys.argv)
+    db.connect = lambda: Engine(conn)
+    db.check_schema = lambda c, lossy: caps
+    sys.argv = ["check_table.py", "--out", str(folder), "--held",
+                str(held_path)]
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            ct.main()
+        code = None
+    except SystemExit as e:
+        code = e.code
+    finally:
+        db.connect, db.check_schema, sys.argv = real
+    return code, out.getvalue(), conn
+
+
 def case_command(tmp, table, held_path):
     print("\n4. THE COMMAND")
     caps = {"version_from": True, "sub_target": True, "inherited_by": True,
@@ -554,22 +584,7 @@ def case_command(tmp, table, held_path):
           (True, "path-length", 3))
 
     def run(folder, table, lists=0):
-        conn = Conn(table, lists)
-        real = (db.connect, db.check_schema, sys.argv)
-        db.connect = lambda: Engine(conn)
-        db.check_schema = lambda c, lossy: caps
-        sys.argv = ["check_table.py", "--out", str(folder), "--held",
-                    str(held_path)]
-        out = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(out):
-                ct.main()
-            code = None
-        except SystemExit as e:
-            code = e.code
-        finally:
-            db.connect, db.check_schema, sys.argv = real
-        return code, out.getvalue(), conn
+        return run_command(held_path, folder, table, lists)
 
     code, printed, conn = run(tmp / "all", table)
     said = json.loads((tmp / "all" / "check_table.json").read_text())
@@ -633,6 +648,110 @@ def case_command(tmp, table, held_path):
           "code 0", (code, "THE LOAD MAY RUN." in printed), (0, True))
 
 
+def case_taken_back(tmp, table, held_path):
+    print("\n5. VERDICTS THAT ARE TAKEN BACK (NOTES §45)")
+    check("nothing on the list: the statement says so",
+          ct.taking_back(cr.read_data_file(held_path)),
+          "-- Nothing is taken back from this data file.")
+    with tc.taking_back(held_path):
+        data = cr.read_data_file(held_path)
+        files = tc.catchup(tmp, "taken-table", ri.read_held(held_path),
+                           {"idna": {"griffe_raises": {"1.2"}}})
+        accepted = REVIEWED | cr.looked_at(data)
+        text = ct.taking_back(data)
+    send = ct.sending(cr.read_run(files))
+    row = ("boto3", "1.1", "boto3.gone", "OBJECT_REMOVED", "")
+
+    def judged(how=lambda t: None):
+        other = copy.deepcopy(table)
+        how(other)
+        return (stops(ct.table_against_file(other, data)),
+                stops(ct.run_against_table(other, send, data, accepted)))
+
+    def taken(t):
+        t["rows"].pop(row)
+        t["releases"][("boto3", "1.1")].update(status="unknown", n_changes=0)
+        t["releases"][("idna", "1.2")].update(status="analysis_failed")
+
+    def loaded(t):
+        taken(t)
+        t["releases"][("boto3", "1.1")].update(
+            status="analysed", n_changes=1, version_from="1.0")
+        t["rows"][row] = {**send["rows"][row], "score": send["scores"][row],
+                          "detail": {**send["rows"][row]["detail"]}}
+
+    both = [("not_taken_back", "boto3", "1.1"),
+            ("not_taken_back", "idna", "1.2")]
+    check("the table has both as the data file has them: each stops the "
+          "load", judged()[0], both)
+    check("one of the two is taken back, the other still stops it",
+          judged(lambda t: t["releases"][("idna", "1.2")].update(
+              status="analysis_failed"))[0], both[:1])
+    check("both are: the table holds what the file does, and the run may "
+          "be loaded", judged(taken), ([], []))
+
+    def other_row(t):
+        loaded(t)
+        t["rows"][(*row[:2], "boto3.other", *row[3:])] = t["rows"].pop(row)
+
+    def one_more_row(t):
+        loaded(t)
+        t["releases"][("boto3", "1.1")]["n_changes"] = 2
+        t["rows"][(*row[:2], "boto3.other", *row[3:])] = t["rows"][row]
+
+    def other_value(t):
+        loaded(t)
+        t["rows"][row]["inherited_by"] = 3
+
+    def clean(t):
+        taken(t)
+        t["releases"][("boto3", "1.1")]["status"] = "analysed_clean"
+
+    check("a load has given the release a verdict since: with a row under "
+          "another name, with the row and one more, with the row and another "
+          "value in it, or none. It is not as it was, and nothing stops here",
+          [judged(how)[0] for how in (other_row, one_more_row, other_value,
+                                      clean)],
+          [[], [], [], []])
+    before, after = copy.deepcopy(table), copy.deepcopy(table)
+    taken(after)
+    with tc.taking_back(held_path):
+        said = []
+        for t in (before, after):
+            code, _, _ = run_command(held_path, files.out, t)
+            said.append((code, sorted({
+                (s["why"], s["package"]) for part in json.loads(
+                    (files.out / "check_table.json").read_text()).values()
+                if isinstance(part, dict) for s in part["stops"]})))
+    check("the command takes the list by itself: once the verdicts are "
+          "taken back only urllib3 1.1, which is on no list, stops it",
+          said, [(1, [("first_rows", "urllib3"), ("not_taken_back", "boto3"),
+                      ("not_taken_back", "idna")]),
+                 (1, [("first_rows", "urllib3")])])
+    lines = [x.strip().rstrip(",") for x in text.splitlines()
+             if x.strip().startswith("(")]
+    check("the statement: each release with what the file has for it and "
+          "what it becomes, and what has to be found",
+          (lines, text.splitlines()[0],
+           "IF rows_gone <> 1 OR releases_changed <> 2 THEN" in text,
+           text.count("r.analysis_status = t.was AND r.n_changes = "
+                      "t.n_changes")),
+          (["('boto3', '1.1', 'analysed', 1, 'unknown')",
+            "('idna', '1.2', 'analysed_clean', 0, 'analysis_failed')"],
+           "-- 2 releases, 1 rows. A restore point first.", True, 2))
+    real, sys.argv = sys.argv, ["check_table.py", "--held", str(held_path),
+                                "--out", str(tmp / "nowhere"), "--taken-back"]
+    connect, db.connect = db.connect, None
+    out = io.StringIO()
+    try:
+        with tc.taking_back(held_path), contextlib.redirect_stdout(out):
+            ct.main()
+    finally:
+        sys.argv, db.connect = real, connect
+    check("--taken-back prints it, and asks for no run and no database",
+          out.getvalue(), text + "\n")
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory() as tmp_name:
         tmp = pathlib.Path(tmp_name).resolve()
@@ -645,6 +764,7 @@ def main() -> None:
         case_after_the_load(table, data, send)
         tc.catchup(tmp, "three", held, names=tc.NAMES[:3])
         case_command(tmp, table, held_path)
+        case_taken_back(tmp, table, held_path)
     print("\n" + "=" * 60)
     if failures:
         print(f"{len(failures)} FAILED: {', '.join(failures)}")

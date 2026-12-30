@@ -14775,3 +14775,518 @@ macOS 27.3.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
 database was used, and no ingest was run on that machine: the children
 of these tests are stand-ins or work on a package written by the test,
 and nothing is fetched.
+
+## 45. Compared by what pip installs (28 and 29 Dec)
+
+A comparison is worth something only if it reads the package. 44.18
+found fifteen packages of which the ingest reads something else, and
+called for a mend before the catch-up is loaded, because what is loaded
+is held from then on. This is the mend. Before it was written the
+question was asked again, of every release and of a source that does not
+guess: the list of files in the release's wheel. The answer is larger
+than 44.18's.
+
+Written and tried on Linux, on the machine of §44: Python 3.12.3, griffe
+2.3.0, pandas 3.0.5, PostgreSQL 16.16. Where nothing else is said, PyPI
+is cut off at 26 Dec, 19:19 UTC, the moment the trial of 44.12 began.
+
+### 45.1 How many packages were read wrong
+
+A source archive does not say which of its folders is the package. The
+ingest guessed it from the folders' names: the top of the archive, or
+`src` or `lib`, then the first folder that has Python in it. A wheel
+does say it. Its files lie as pip puts them into site-packages, and a
+zip has its list of files at its end, so the list of a wheel of 20 MB
+costs one or two requests of 128 KB.
+
+So the 6,388 releases the trial of 44.12 compared, or began a chain
+with, were held against their wheels. How many of the Python files pip
+installs (tests apart) are in the folder the ingest read, each at its
+place?
+
+| of the installed files | releases |
+|---|---|
+| nine tenths or more were there | 5,938 |
+| half to nine tenths | 49 |
+| some, but less than half | 0 |
+| not one | 252 |
+| the wheel installs no Python module | 72 |
+| the release has no wheel | 77 |
+
+Nothing lies between a half and nothing. The 252 are of 21 packages. For
+one of them, mmh3, the run found no module and said so. Three more were
+read wrong although their files are in the folder, because other modules
+were taken there: langgraph, librt and google-cloud-aiplatform. That
+makes 23 packages:
+
+| package | was compared by | pip installs | releases | held "nothing broke" | new "nothing broke" |
+|---|---|---|---|---|---|
+| ast-serialize | `crates`, code in Rust with its test data | `ast_serialize` | 10 |  |  |
+| cbor2 | `docs/conf.py` | `cbor2` | 12 | 6 | 6 |
+| google-cloud-aiplatform | `vertexai`, `agentplatform` | `google.cloud.aiplatform`, `vertexai`, `agentplatform` | 22 | 8 | 11 |
+| grpcio | `boringssl`, a build script; since 1.85 `grpcio.grpc` | `grpc` | 21 |  | 17 |
+| hf-xet | its tests | `hf_xet` | 12 | 7 | 4 |
+| httplib2 | `python2` and `python3` | `httplib2` | 2 |  |  |
+| jiter | `crates` | `jiter` | 8 |  | 3 |
+| kiwisolver | `py.kiwisolver` | `kiwisolver` | 10 | 9 |  |
+| langgraph | `bench` | `langgraph` | 27 |  | 26 |
+| librt | `build_setup.py` | `librt` | 11 |  | 9 |
+| multiprocess | `py3.10` and 15 more folders | `multiprocess` | 1 |  |  |
+| orjson | `include/cargo` | `orjson` | 10 | 9 |  |
+| psycopg2 | `extras`, `sql` and five more, loose | `psycopg2` | 6 |  | 5 |
+| psycopg2-binary | the same | `psycopg2` | 10 | 9 |  |
+| pycryptodome | scripts in `src/test` | `Crypto` | 23 | 9 | 12 |
+| pycryptodomex | scripts in `src/test` | `Cryptodome` | 9 |  | 8 |
+| pydantic-core | `src/self_schema.py` | `pydantic_core` | 15 | 9 | 5 |
+| pymupdf | `utils`, `table` and others, loose | `pymupdf`, `fitz` | 14 | 6 | 1 |
+| rpds-py | `docs/conf.py` | `rpds` | 12 | 9 | 2 |
+| ruamel-yaml | `clibz`, a helper | `ruamel.yaml` | 3 |  | 1 |
+| ruff | `crates` | `ruff` | 21 |  |  |
+| uuid-utils | `benchmarks` | `uuid_utils` | 9 |  | 8 |
+| uv | `crates` | `uv` | 36 | 9 | 25 |
+| together | | | 304 | 90 | 143 |
+
+**44.18 is corrected by this.** It said fifteen packages, and 58 held
+and 109 new releases that say "nothing broke" for that reason. It is 23
+packages, 90 held releases (and the two of hf-xet that 44.15 names) and
+143 new ones; for 16 of these the run had found a version string alone,
+which the loader does not take for a change. It had looked at the newest
+release of each package, and at every release of those that looked wrong
+there. grpcio looks right in its newest releases and wrong in the
+fourteen before them. Others have their own code compared under names
+nobody can import (`extras.Json` for `psycopg2.extras.Json`), or only a
+part of it: of the 1,703 Python files google-cloud-aiplatform 2.13.0
+installs, the 1,397 below `google/cloud` were not read. A list of
+modules read by eye does not show that. A list to hold it against does.
+
+Two smaller things came out of the same lists. Some packages had a
+module read beside their own that pip does not install: `_cffi_src` of
+cryptography, `bench` of langsmith, `bro` of brotli, `failure_demo` of
+pytest-timeout. And of some an installed module was not read:
+`mpl_toolkits` and `pylab` of matplotlib, `tiktoken_ext` of tiktoken.
+
+### 45.2 What a run does now
+
+**The wheel says what is compared, the archive is where it is read**
+(`run_ingest.fetch_release`). For each release:
+
+1. The source archive is fetched and its folder guessed, as before.
+2. The wheel's list of files is read. The modules to compare are the
+   ones pip installs. Left out are `docs` or `tests` that a wheel
+   installs beside its package by mistake, and a folder of stubs for
+   another package (`yaml-stubs`).
+3. If at least half of the installed files are in the guessed folder, it
+   is the package, and those modules are read in it. That is so for
+   5,987 of the 6,239 releases that install something: 96 in 100.
+4. If not, the wheel's own Python files are read. Only they are fetched,
+   a few hundred kilobytes of a wheel that may have 20 MB.
+
+A rule on the folders' names was written first, as 44.18 has it at its
+end: look for a folder of the package's own name, and never into tests,
+benchmarks or documentation. It mended the fifteen. Held against the
+wheels it left others wrong, grpcio and google-cloud-aiplatform among
+them, and it was dropped.
+
+**A pair is read from two archives or from two wheels** (`one_kind`),
+never from one of each. An archive has files no release installs, and a
+wheel has files that are written when it is built; side by side they
+would show as added and removed. So where a chain passes from one kind
+to the other, the release between is read once from each. A pair that
+needs the two wheels and lacks one of them is not compared, and its
+newer release is `analysis_failed` (`NotOfOneKind`).
+
+**Which wheel** (`download.choose_wheel`): the one pip takes on Linux,
+x86_64, with Python 3.12. That is written out and not asked of the
+machine, so that every machine reads the same one. It is so for 6,230 of
+the 6,311 releases that have wheels. For 79 pip would take none of them
+(wheels for older Pythons only): then the one for the newest Python 3. A
+wheel for Python 2 alone counts as none. That was learnt the hard way:
+multiprocess has other code for each Python, its 0.70.12.1 has wheels
+for Python 2 only, and held against the release before it showed 45
+changes where there was none.
+
+**Without a wheel** (77 releases of 22 packages) a release is read from
+its archive by the guess, as before, and held against neighbours that
+are read from theirs. Beside one that is read from its wheel it is held
+against nothing. So if a run comes between the upload of a release's
+archive and that of its wheels, and the package is one whose archive is
+guessed wrong, that release is `analysis_failed`: not a false "nothing
+broke".
+
+**A wheel that does not come** is a release that was not reached: it and
+everything after it wait for the next run, as for an archive (44.2).
+
+**A release that installs no Python module** has none to compare and is
+`analysis_failed` (NoPythonModule). fastmcp is one since 4.0. Its wheel
+holds nothing and names fastmcp-slim as its dependency, whose wheel has
+the code. The archive of fastmcp has that code as well, and was compared
+as `fastmcp_slim.fastmcp`, a name nobody can import.
+
+### 45.3 Four more ways to be wrong without a sign
+
+With the right files read, some releases still came out clean that are
+not, and some names were said to be gone that are there. Each of these
+is mended in `api_extract.py`.
+
+**All names come from a compiled module.** hf-xet's one Python file is
+`from .hf_xet import *`, and the module it means is compiled and has no
+stub file. Two versions of that file are the same whatever happened to
+the package. Such a pair raises now (`all_compiled`), and the release is
+`analysis_failed`. Among the 500 packages these are hf-xet and two old
+releases of fastuuid. A package that has stub files (rpds-py, jiter,
+orjson, mmh3) is compared by them.
+
+**An `__all__` that cannot be read.** rpds and jiter say
+`__all__ = rpds.__all__` and mean their compiled module. griffe cannot
+work that out and keeps the expression as the package's one public name.
+Every name in it is then a private one, and no change of it is reported.
+So jiter's releases came out clean from the right files, and two of them
+are not: 0.10.0 changed a default of `jiter.from_json`, and 0.17.0
+dropped two methods of `jiter.LosslessFloat`. A test with a stub file of
+two lines found it. Now such an `__all__` counts as none, and a name is
+public unless it begins with an underscore.
+
+**A function that a stub file gives in several ways** (`@overload`).
+griffe 2.3.0 raises when it joins such a stub file to a module that only
+imports the function, from a compiled module or from one that is not
+loaded yet. The stub file was then all there was of the module. attrs is
+such a package since 24.1.0: `attrs.define`, `attrs.field` and
+`attrs.frozen` were said to be removed there, in the trial as in the
+published data, and they are all there. cbor2 is one since 6.0.0. And a
+function that is given only in several ways, by a stub file or by a
+module that is one, is no member of its class for griffe. If it was
+given in one way before, it was said to be gone: `Timestamp.round`,
+`floor` and `ceil` of pandas 3.1.0, `Socket.send` of pyzmq 27.2.0, 21
+names of seven packages in the trial. The mend (`_mend_stub_overloads`,
+`still_given`) puts a function of ours in the place of one of griffe's
+own. There is no other way in, and the run is pinned to griffe 2.3.0.
+
+The second half of it was wrong at first. griffe makes an empty entry
+for every function it reads, and the first version took any entry for a
+way. It also asked the class that had the function before, not the one
+that lost it. So in the first 125 packages it hid 70 removals that are
+true: `S3Logger` of litellm 1.111.0 has another base and lost 55 names
+with the old one. All tests passed. The comparison with the trial's rows
+showed it, and both cases are tests now.
+
+**A star import from the module that is loaded after it.**
+`attrs/validators.py` is `from attr.validators import *`, and attr comes
+after attrs. griffe follows such an import when it loads the module, and
+only into what is there by then, so attrs.validators had no name in it.
+It is asked a second time now, when all modules are there. In the newest
+release of each package it makes a difference for attrs, plotly and
+pypdfium2.
+
+### 45.4 The run of all 500
+
+With this part's code and both lists (45.5), on 28 Dec from 16:47 to
+18:04 UTC, two workers on two cores: 1 hour 17 minutes, exit 0, no
+package past its limit and none killed. 57,861 rows, 5,814 releases
+compared, 9,415 parameter lists. The trial had taken 1 hour 44 minutes.
+After the run lines were added to both lists, and the packages they name
+were done again: pyzmq, fastuuid and multiprocess. On 29 Dec
+`NotOfOneKind` came in (45.2) and the line for networkx 3.3, and 23
+packages were done again: networkx, fastuuid and the 21 that have a
+release read from its wheel. The numbers here are those of the last
+state. `NotOfOneKind` changed no row: two comparisons of multiprocess
+that had failed before say another reason now.
+
+It was held against the last run of the trial (44.12), release by
+release and column by column:
+
+| | packages |
+|---|---|
+| the same rows and the same verdicts | 456 |
+| 19 of the 23 | 19 |
+| a module less (45.1): brotli, cryptography, duckdb, dulwich, future, langsmith, pytest-timeout, weaviate-client | 8 |
+| a module more: black, matplotlib, tiktoken | 3 |
+| 45.3: attrs, confluent-kafka, frozenlist, modal, pandas, pyzmq, tree-sitter, wrapt | 8 |
+| compared for the first time: fastuuid, mmh3 | 2 |
+| installs nothing itself: fastmcp | 1 |
+| held rows are taken back (45.5): networkx, rapidfuzz | 2 |
+| a version string more: snowflake-sqlalchemy | 1 |
+
+Two columns are left out of this where they had to differ:
+`prior_breaks_in_module`, which counts the rows before, and `moved_to`
+in 51 rows, where the trial still named a private place (44.16).
+
+**What the 23 say now** of the releases that said "nothing broke":
+
+| | clean by their own code | have changes | nothing to compare |
+|---|---|---|---|
+| 90 held | 66 | 17 (169 rows): pycryptodome 8, pymupdf 6, pydantic-core 3 | 7: hf-xet |
+| 143 new | 114 | 25 (209 rows): pycryptodome 6, pycryptodomex 5, langgraph 5, grpcio 3, pydantic-core 2, and one each of cbor2, google-cloud-aiplatform, pymupdf and uuid-utils | 4: hf-xet |
+
+So for 42 of the 233 it was not only said without ground, it was wrong.
+uuid-utils 1.0.0 is one: `uuid7` has lost the parameters `timestamp` and
+`nanos`.
+
+**Are the rows true?** griffe was not asked again. All 1,564 rows of the
+23, and of attrs, fastuuid, matplotlib, mmh3 and tiktoken, were held
+against the Python files of the two wheels with Python's own parser: is
+the name there before, and gone or different after? 1,326 are as the
+files say, and 135 more once star imports are followed. The other 103
+were looked at by hand, most of them in pymupdf's `mupdf.py`, where a
+program that reads one definition of a name misses the other. They are
+as the files say, too. Some mean little. Where a name is assigned in
+several places griffe keeps one of them (`pymupdf.linkDest.flags`,
+`ruamel.yaml.cyaml.__yaml_lib`, `xaxis` in matplotlib). And pycryptodome
+4.0.0 has dropped its stub files, so that names which were `a = b` there
+and are functions in the code have "changed their kind".
+
+### 45.5 The held verdicts that are taken back
+
+`ml/ingest/taken_back.txt` names 67 held releases of 22 packages whose
+verdict does not stand. A run and both checks read it beside the data
+file, and take such a release as one the file holds without a verdict
+and without its rows: 57 as `unknown`, so that the run finds a verdict
+anew and it is loaded, and 10 as `analysis_failed`, because there is
+nothing to compare: nine of hf-xet and brotli 0.6.0, whose release
+before installs a compiled module alone. The list is for one data file,
+named by its sha256. For any other it says nothing, so it cannot take
+back what a later run has found, and nobody has to remember to empty it.
+
+| package | releases | held rows | of them right | gone | new |
+|---|---|---|---|---|---|
+| attrs | 24.1.0, 25.4.0, 26.1.0 | 10 | 7 | 3 | 2 |
+| brotli | 1.1.0, 0.6.0 | 1 |  | 1 |  |
+| cryptography | 47.0.0, 48.0.0, 49.0.0, 50.0.0 | 73 | 53 | 20 |  |
+| frozenlist | 1.4.1 | 5 | 2 | 3 |  |
+| grpcio | 1.81.0 | 2 |  | 2 | 11 |
+| hf-xet | 1.3.2, 1.4.0, 1.4.1, 1.4.2, 1.4.3, 1.5.0, 1.5.1, 1.5.2, 1.6.0 |  |  |  |  |
+| httplib2 | 0.20.4 | 5 |  | 5 |  |
+| jiter | 0.10.0, 0.17.0 | 3 |  | 3 | 3 |
+| langsmith | 0.11.2, 0.12.0, 0.12.3, 0.13.0 | 13 | 10 | 3 |  |
+| librt | 0.8.1 | 1 |  | 1 |  |
+| matplotlib | 3.11.0, 3.11.1 | 101 | 101 |  | 26 |
+| networkx | 3.3 | 8 | 8 |  | 3 |
+| pycryptodome | 3.16.0, 3.17, 3.18.0, 3.19.0, 3.19.1, 3.21.0, 3.22.0, 3.23.0 |  |  |  | 50 |
+| pydantic-core | 2.47.0, 2.48.0, 2.49.0 |  |  |  | 22 |
+| pymupdf | 1.26.5, 1.26.6, 1.26.7, 1.27.1, 1.27.2, 1.27.2.2, 1.27.2.3, 1.28.0, 1.28.2 | 61 |  | 61 | 284 |
+| pytest-timeout | 1.4.0 | 1 |  | 1 |  |
+| pyzmq | 27.2.0 | 41 | 37 | 4 |  |
+| rapidfuzz | 3.12.1 | 8 |  | 8 |  |
+| ruamel-yaml | 0.19.0 | 1 |  | 1 | 1 |
+| ruff | 0.16.0, 0.16.1, 0.16.2, 0.16.3, 0.16.4, 0.16.5, 0.16.6, 0.16.7, 0.16.8 | 35 |  | 35 |  |
+| tiktoken | 0.7.0, 0.10.0 | 4 | 4 |  | 2 |
+| wrapt | 2.1.0 | 2 |  | 2 |  |
+
+"Right" are the rows that came out again: 191 as they were, and 31 with
+another count of inheriting classes or other export paths. 153 did not
+come again. 133 of them are on files pip does not install or under names
+nobody can import, and 20 said that a name is gone that is there. None
+of these has a usage count; the 28 rows that have one all came again.
+The new rows are among those of 45.4 that were held against the files;
+networkx's three were looked up in 44.15.
+
+It says the opposite of the reviewed list (44.11), where a line means
+that the held rows stay. 17 of the 22 of 44.12 are still there. The
+other five are on this list now: hf-xet 1.4.0, 1.4.1 and rapidfuzz
+3.12.1, which were to be corrected by hand after the load (44.15),
+ruamel-yaml 0.19.0, and, as the API side asked on 29 Dec, networkx 3.3.
+Its eight held rows are right, and three are missing: `PlanarEmbedding`
+refuses `add_edge`, `add_edges_from` and `add_weighted_edges_from` since
+that release. So nothing is left to be done by hand after the load.
+
+**17 releases held without a verdict have one now**, because the package
+was not found in their archives before: cbor2 6.0.0 (9 changes),
+httplib2 0.31.0 (11) and multiprocess 0.70.18 (1); six more of
+multiprocess and seven of fastuuid without a change; and fastuuid 0.7.0,
+which begins its chain. A load takes such a verdict only for a release
+on the reviewed list, so they were looked at and are on it. For the
+thirteen without a change every definition of the two wheels was
+compared by Python's parser. What differs is a version, a licence text,
+names that are private or left out of the module's `__all__`, additions
+(functions, and a parameter with a default), and one type hint, of which
+griffe says nothing.
+
+With both lists `check_run.py` ends with 0. Of the 2,672 held releases
+with a verdict 2,588 came out exactly as held, 17 stay by the reviewed
+list, and 67 are taken back.
+
+### 45.6 On a real PostgreSQL
+
+The table was rebuilt from the data file as in 44.13, with the nine
+migrations and a load role that has the least rights: SELECT on the
+seven tables, INSERT and UPDATE on package, release, breakage,
+prediction and signature_change, and the sequences of the first three.
+Then, in the order in which it is to be done:
+
+1. `check_table.py`: exit 1. It names each of the 67 releases and says
+   that what `--taken-back` prints has to be run first.
+2. `check_table.py --taken-back` prints one statement. As the load role
+   it is refused: that role may delete nothing. With one of the releases
+   changed in the table beforehand it refuses itself, "373 rows and 66
+   releases were found where 375 and 67 were expected. Nothing was
+   changed." As the owner: 375 rows are gone, their scores with them,
+   and 67 releases are without a verdict. A second time it refuses
+   again.
+3. `check_table.py`: exit 0. All 21,077 rows the file has beside those
+   are in the table and the same.
+4. The load as the load role, 16 seconds: 37,242 rows that are new,
+   16,395 that were there, 9,415 parameter lists. The 17 releases on the
+   reviewed list that are held with a verdict are as they were, by one
+   hash over their rows. Of the 67, 41 have changes now (626 rows), 16
+   have none, and 10 are `analysis_failed`.
+5. The check and the load once more: exit 0, and nothing changes.
+6. The first night. A data file was built from that table, and a
+   `--new-only` run of all 500 packages started from it, on 29 Dec at
+   07:02 UTC: 4 minutes, 34 releases compared, 26 rows. Both checks end
+   with 0, the load goes in, and a second one changes nothing. The list
+   of 45.5 says nothing to that run, as it should.
+
+### 45.7 The tests
+
+`scripts/test_ingest_wheel.py` is new, with 83 checks: which wheel is
+chosen, reading it in pieces, what it installs, one release, a pair, a
+chain whose layout changes half way, and 45.3. Three have more than
+before: `test_ingest_held.py` 156 (145), `test_check_run.py` 59 (51),
+`test_check_table.py` 49 (41). `test_ingest_run.py` (106),
+`test_ingest_fields.py` (62) and `test_db_loader.py` (127) have the
+checks they had. No test needs the network.
+
+One check of `test_ingest_run.py`, which is not new, failed once on 29
+Dec, on a machine that was busy with other jobs. A run that begins in
+the moment in which another was killed outright was refused its folder:
+a child that was just being started still had the lock file open. That
+was tried 240 times: two of 120 were refused, and none of 120 since a
+run asks for a taken folder again for two seconds (`LOCK_WAIT_S`). It
+has two checks in `test_ingest_held.py`.
+
+Every new condition was broken once in a copy of the tree, 97 in all,
+and a test noticed each. Under griffe 2.2.0 and 2.5.0 the five scripts
+that use griffe end with 0, too. The other 27 test scripts of the
+repository end as they did after part b.
+
+### 45.8 Three conditions and two questions of the API side (29 Dec)
+
+The API side agreed on 29 Dec to this part and to the order of 45.6: the
+run and its check, a restore point, the statement, `check_table.py`, and
+the load straight after. It set three conditions.
+
+1. *Both sides of a pair come from the same kind of file.* Of the 5,814
+   pairs that were compared, 5,576 were read from two archives and 238
+   from two wheels, none from one of each. But the code had left one way
+   open: beside a release that is read from its wheel, one without a
+   wheel was still read from its archive. That is closed now (45.2).
+   Among the 500 packages it is the case for two pairs of multiprocess,
+   around 0.70.12.1. They had failed before, too, because the two sides
+   had no module name in common.
+2. *The corrections check themselves*: one transaction, with the counts
+   that are expected, and nothing is changed if the table differs. What
+   `--taken-back` prints is that (45.6). The corrections of hf-xet and
+   rapidfuzz are in it.
+3. *A rehearsal first.* The statement, `check_table.py` and the load are
+   run on a branch of the production database. If that passes, the same
+   is done in production, and if it stops half way there, the way back
+   is the restore point.
+
+It asked for networkx 3.3 to be corrected with the others (45.5), and it
+asked two questions.
+
+**`attrs.define` is widely imported. Why had its wrong removal no usage
+count?** Because it was not looked for. The usage scan follows the
+module names that the rows of `changes.csv` begin with on the day it
+runs (`run_usage.tracked_roots`), and no others. The counts in use are
+from before 6 Sep, when `changes.csv` had the last six releases of each
+package. The changes of attrs in those are all under `attr`. The removal
+of `attrs.define` is in 24.1.0, which came in later. So this 0 says "not
+looked for", and not "no user".
+
+How many names that concerns was worked out from the rows and from
+PyPI's dates. Of the data file's 282 module names 21 had nothing in the
+last six releases that their package had on 5 Sep, not even a version
+string. None of the 21 has a count in the file, as it should be if they
+were not followed. Then the scan was run here on 29 Dec with all the 282
+names, over the 1,500 packages that are downloaded most: 11 minutes, 39
+packages without a result, 33 of them because they have no source
+archive. Seven of the 21 have users in it: `tomli.load` 28 packages,
+`attrs.define` 12, `brotli.compress` 11, and names of backoff, cfgv,
+rapidfuzz and zipp one or two. That is 22 rows of the file, where 868
+have a count. So for this reason the labels of the frozen data miss
+about one positive in forty. Of the 153 rows that go for good (45.5)
+five have users in this scan, three of attrs and two of rapidfuzz, and
+all five say that a name is gone that is there.
+
+After the load this matters more. 140 of the run's 409 module names are
+not in the data file, `transformers` with 4,693 rows first among them,
+and 12,229 of its 57,861 rows begin with one of these. Where a name was
+not followed in September, its rows have no count until the scan is made
+again. And the site does not stay silent there: of a release without a
+single count it says that none of its changes is imported by any of the
+scanned packages (`NoneImportedNote` in `web/`). Nobody has looked. So
+the scan is best made from the run's files before the load, and its
+counts loaded with the rows. That was tried here on 29 Dec. The scan of
+the 409 names took 21 minutes on the two cores, beside other jobs, and
+found 40,537 symbols in use. It needs no secret. The load runs without
+`--no-usage` then, 17 seconds, and the load role needs INSERT and UPDATE
+on `usage_index`, which the role of 45.6 has not. 52 releases of 28
+packages have a count only thanks to a name that is new: `grpc` of
+grpcio is one, whose `ChannelCredentials` 27 packages import. Of these
+the site's sentence would have been wrong. After such a load
+`check_table.py` stops against the old data file, whose counts are
+September's, so it has no use again before the new file is there. This
+is a proposal to the API side, made on 29 Dec, and not agreed yet.
+
+**Are there real changes among the rows that only the reverse order
+finds?** Yes. Of the 83 of 44.14, 79 are as the sources say. Nine of
+these are in the dataset, in releases that keep their held rows. The
+other 70, in 36 releases, will be missing in the table: 48 new values of
+class attributes, most of them settings of transformers and sqlglot; 14
+on the parameters of a function (transformers 6; jedi, mypy, python-pptx
+and sqlalchemy 2 each); 5 return types; 2 changes of kind; and one
+method that is gone. The README names it among the limitations. The way
+out is 44.14's: to compare an inherited member in every class that has
+it. It is on the roadmap.
+
+### 45.9 What is left open
+
+- **The frozen dataset keeps the wrong rows**, as the ranking figures
+  were measured on them. It has 116 rows of the 23 packages. None has a
+  usage count, so none was a positive. It and the holdout stay as they
+  are, as both sides agreed on 29 Dec, and the write-up in January says
+  that some of their rows are wrong and for which reason.
+- **The published data file has the same wrong rows**, and the bot and
+  `breakrank-fix` read it. A new one is built from the table soon after
+  the load, as a gzipped release asset (44.15).
+- **An `__all__` that cannot be read, further down.** In the newest
+  releases of scikit-learn, databricks-sdk, google-cloud-aiplatform and
+  future a module below the package has one, and there it is read as
+  before: a change of a name in it is not reported. So is an `__all__`
+  that has some names and an expression beside them.
+- **A function given in several ways is not compared.** Nothing false is
+  said of it. A change of one of its ways, or its end, is not seen.
+- **A package that installs nothing itself** (fastmcp) could be followed
+  to the package that has its code. It is not.
+- **`inherited_by` counts a class once for each module of the package it
+  is reached by.** It did so before, for pytest for example. The counts
+  of matplotlib 3.11 are doubled by it now that `pylab` is read.
+- **Packages without a source archive** (torch, onnxruntime, triton) are
+  still left out: a run lists releases by their archives. With wheels
+  read, nothing stands in the way of taking them. It would be a change
+  of what the dataset is.
+- **A module that is installed from elsewhere in the archive** than the
+  package is not read, when the package itself fits: `vertex_ray` of
+  google-cloud-aiplatform, `litellm_cli` of litellm, five loose modules
+  of pexpect 4.2.0, `sqlalchemy_bigquery_vendored`.
+
+### 45.10 The checks on the first machine (29 Dec)
+
+The seven test scripts were run once each on the first machine on
+29 Dec, in the foreground, from the repository root, at 1a2ce37, the
+second commit of this branch, each with `PYTHONDONTWRITEBYTECODE=1
+.venv/bin/python -B` and the script's name. The last ended at 15:27 IST
+by that machine's clock.
+
+- scripts/test_ingest_fields.py: 62 checks of 62 in 1.6 seconds.
+- scripts/test_ingest_held.py: 156 checks of 156 in 38.1 seconds.
+- scripts/test_ingest_run.py: 106 checks of 106 in 63.1 seconds.
+- scripts/test_ingest_wheel.py: 83 checks of 83 in 3.2 seconds.
+- scripts/test_check_run.py: 59 checks of 59 in 10.2 seconds.
+- scripts/test_check_table.py: 49 checks of 49 in 2.7 seconds.
+- scripts/test_db_loader.py: 127 checks of 127 in 1.8 seconds.
+
+macOS 27.3.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
+database was used, and no ingest was run on that machine: the children
+of these tests are stand-ins or work on packages written by the tests,
+and nothing is fetched.

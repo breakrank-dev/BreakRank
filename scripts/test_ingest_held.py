@@ -144,15 +144,19 @@ import hashlib
 import importlib.metadata
 import io
 import json
+import os
 import pathlib
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import ml.ingest.download as dl  # noqa: E402
+import ml.ingest.packages as pk  # noqa: E402
 import ml.ingest.run_ingest as ri  # noqa: E402
 
 PASS, FAIL = "  ok  ", "  FAIL"
@@ -173,7 +177,8 @@ AS_OF = "2026-09-19"
 def pypi(releases: dict) -> dict:
     """PyPI's JSON for one package. `releases` is {version: (upload day,
     what is there)}, where what is there is one of
-      sdist    a source distribution and a wheel
+      sdist    a source distribution and no wheel (releases that have
+               one are what scripts/test_ingest_wheel.py is about)
       wheel    a wheel only
       yanked   both, both yanked
     """
@@ -184,9 +189,12 @@ def pypi(releases: dict) -> dict:
             files.append({"packagetype": "sdist", "yanked": what == "yanked",
                           "url": f"https://files.example/p-{version}.tar.gz",
                           "upload_time_iso_8601": f"{day}T10:00:00.000000Z"})
-        files.append({"packagetype": "bdist_wheel", "yanked": what == "yanked",
-                      "url": f"https://files.example/p-{version}.whl",
-                      "upload_time_iso_8601": f"{day}T10:00:00.000000Z"})
+        if what in ("wheel", "yanked"):
+            wheel = f"p-{version}-py3-none-any.whl"
+            files.append({"packagetype": "bdist_wheel",
+                          "yanked": what == "yanked", "filename": wheel,
+                          "size": 1000, "url": f"https://files.example/{wheel}",
+                          "upload_time_iso_8601": f"{day}T10:00:00.000000Z"})
         out[version] = files
     return {"info": {"project_urls": {"Source": "https://github.com/o/p"}},
             "releases": out}
@@ -1460,6 +1468,122 @@ def snapshot(folder):
             if p.is_file()} if folder.exists() else None
 
 
+def case_taken_back(tmp):
+    print("\n8c. VERDICTS THAT ARE TAKEN BACK (NOTES §45)")
+    small = tmp / "taken.sqlite"
+    sha = data_file(small, [
+        ("boto3", "1.0", "2026-09-01", "no_baseline"),
+        ("boto3", "1.1", "2026-09-19", "analysed"),
+        ("boto3", "1.2", "2026-09-19", "analysed_clean")])
+    path = tmp / "taken_back.txt"
+
+    def listed(*lines, of=None):
+        path.write_text("# why\n\n" + "\n".join(
+            [f"data-file {of or sha}", *lines]) + "\n")
+        try:
+            return pk.get_taken_back(sha, path)
+        except ValueError as e:
+            return str(e).split(": ", 1)[0], str(e).rsplit(" is ", 1)[1]
+
+    check("the list for this data file: each release and what it is held "
+          "as now",
+          listed("boto3 1.1 unknown", "# more", "boto3 1.2 analysis_failed"),
+          {("boto3", "1.1"): "unknown", ("boto3", "1.2"): "analysis_failed"})
+    check("made for another data file, it says nothing",
+          listed("boto3 1.1 unknown", of="0" * 64), {})
+    check("a line without a status, with one that is a verdict, a second "
+          "line for a release, a line above the file it is for: an error "
+          "with its number, also when the list is for another file",
+          [listed("boto3 1.1"), listed("boto3 1.1 analysed_clean"),
+           listed("boto3 1.1 unknown", "boto3 1.1 analysis_failed"),
+           listed("boto3 1.1", of="0" * 64)],
+          [("taken_back.txt, line 4", "'boto3 1.1'"),
+           ("taken_back.txt, line 4", "'boto3 1.1 analysed_clean'"),
+           ("taken_back.txt, line 5", "'boto3 1.1 analysis_failed'"),
+           ("taken_back.txt, line 4", "'boto3 1.1'")])
+    path.write_text("boto3 1.1 unknown\n")
+    try:
+        got = pk.get_taken_back(sha, path)
+    except ValueError as e:
+        got = str(e).split(": ", 1)[0]
+    check("and a list that does not say which file it is for",
+          got, "taken_back.txt, line 1")
+
+    of_file = {line.split()[1] for line in pk.TAKEN_BACK_LIST.read_text(
+        encoding="utf-8").splitlines() if line.startswith("data-file ")}
+    taken = ri.read_held(ri.BUNDLE)["taken_back"]
+    check("the repository's own list is for the data file in the "
+          "repository, takes back only verdicts that file holds, and none "
+          "that the reviewed list keeps",
+          (of_file, sorted(x for x in taken if tuple(x.split()[:2])
+                           in pk.get_accepted_releases())),
+          ({hashlib.sha256(ri.BUNDLE.read_bytes()).hexdigest()}, []))
+
+    real = (ri.get_taken_back, ri.WORKER, ri.unpinned)
+    ri.WORKER, ri.unpinned = STAND_IN, lambda: None
+    ri.get_taken_back = lambda of: ({("boto3", "1.1"): "unknown"}
+                                    if of == sha else {})
+    try:
+        read = ri.read_held(small)
+        check("a run holds the release as the list says",
+              (read["statuses"]["boto3"], read["taken_back"]),
+              ({"1.0": "no_baseline", "1.1": "unknown",
+                "1.2": "analysed_clean"}, ["boto3 1.1 unknown"]))
+        out = tmp / "taken-run"
+        start = ["--packages", "2", "--catchup", "--held", str(small),
+                 "--out", str(out)]
+        stop, _ = run_main(start)
+        check("its child is told so, and run.json has the line",
+              (stop, given_log(out)["boto3"]["held"]["statuses"]["1.1"],
+               json.loads((out / "run.json").read_text())["taken_back"]),
+              (None, "unknown", ["boto3 1.1 unknown"]))
+        before = snapshot(out)
+        ri.get_taken_back = lambda of: {}
+        stop, _ = run_main(["--packages", "3"] + start[2:])
+        check("the list has changed since: the folder is not carried on, "
+              "and no file changes",
+              ((stop or "").split(": ", 1)[-1].split(".\n")[0]
+               .replace(str(out), "OUT"), snapshot(out) == before),
+              ("the list of verdicts that are taken back (ml/ingest/"
+               "taken_back.txt) has changed since the run in OUT was begun "
+               "(1 then, 0 now)", True))
+        ri.get_taken_back = lambda of: {("boto3", "1.0"): "unknown"}
+        stop, _ = run_main(start[:-1] + [str(tmp / "taken-none")])
+        check("a line for a release the file holds without a verdict: "
+              "refused before anything is written",
+              (stop, (tmp / "taken-none").exists()),
+              ("--held: taken_back.txt names boto3 1.0, and "
+               f"{small} holds no verdict for it", False))
+    finally:
+        ri.get_taken_back, ri.WORKER, ri.unpinned = real
+
+
+def case_lock(tmp):
+    print("\n8d. A FOLDER THAT ANOTHER PROCESS STILL HOLDS")
+    files, real = ri.RunFiles(tmp / "still-held"), ri.LOCK_WAIT_S
+
+    def asked(wait):
+        ri.LOCK_WAIT_S = wait
+        began = time.monotonic()
+        lock, holder = ri.lock_folder(files)
+        return lock, holder, time.monotonic() - began
+
+    try:
+        first, _ = ri.lock_folder(files)
+        threading.Timer(0.3, first.close).start()
+        lock, holder, took = asked(20)
+        check("it lets go of it a moment later, as a child does that was "
+              "being started when its run was killed: the folder is had",
+              (lock is not None, holder, took < 10), (True, "", True))
+        again, holder, took = asked(0.3)
+        check("it does not: the run is refused, and says who has it",
+              (again, holder, 0.3 <= took < 10),
+              (None, f"process {os.getpid()}", True))
+        lock.close()
+    finally:
+        ri.LOCK_WAIT_S = real
+
+
 def case_command(tmp):
     print("\n9. THE COMMAND: THE PIN, THE START, run.json")
     check("the pin is the griffe and the Python of the data file",
@@ -1559,7 +1683,7 @@ def case_command(tmp):
                       "packages": 3, "versions": 6,
                       "griffe": importlib.metadata.version("griffe"),
                       "python": ".".join(map(str, sys.version_info[:3])),
-                      "reviewed": []}))
+                      "reviewed": [], "taken_back": []}))
         log = given_log(out)
         check("each child was given its own package's releases, and the "
               "command says how many of the packages the file holds in a "
@@ -1808,6 +1932,8 @@ def main() -> None:
         tmp = pathlib.Path(tmp_name).resolve()
         case_run(tmp)
         case_real_child(tmp)
+        case_taken_back(tmp)
+        case_lock(tmp)
         case_command(tmp)
     print("\n" + "=" * 60)
     if failures:

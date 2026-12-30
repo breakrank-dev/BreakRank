@@ -31,16 +31,10 @@
 # before it is added.
 #
 # ---------------------------------------------------------------------
-# The 22 held releases that the trial run of all 500 packages read
-# another way (NOTES §44.12; what is true for each, §44.15). Added on
-# 28 Dec 2026.
-#
-# Three are to be corrected by hand when the catch-up is loaded. They
-# come off this list when the data file built after that is in use.
-hf-xet 1.4.0
-hf-xet 1.4.1
-rapidfuzz 3.12.1
-# For the other 19, what the dataset holds stays.
+# Of the 22 held releases that the trial run of all 500 packages read
+# another way (NOTES §44.12; what is true for each, §44.15). Five of them
+# came off the list again: their verdicts are taken back
+# (taken_back.txt). For these 17, what the dataset holds stays.
 authlib 1.7.0
 cython 3.3.0
 debugpy 1.8.22
@@ -49,14 +43,34 @@ jedi 0.17.1
 jedi 0.18.1
 jedi 0.20.0
 more-itertools 11.0.0
-networkx 3.3
 oauthlib 3.1.1
 parso 0.8.6
 pygments 2.21.0
 redis 8.0.0
-ruamel-yaml 0.19.0
 sglang 0.5.6
 sglang 0.5.7
 sglang 0.5.10
 sympy 1.11
 tokenizers 0.23.1
+#
+# Held without a verdict, because the package was not found in the source
+# archive, or the wrong folder of it. Compared by what pip installs these
+# have a result, and it was looked at (NOTES §45.5): three have changes,
+# thirteen have none, and fastuuid 0.7.0 begins its chain.
+cbor2 6.0.0
+httplib2 0.31.0
+multiprocess 0.70.18
+fastuuid 0.7.0
+fastuuid 0.9.2
+fastuuid 0.9.3
+fastuuid 0.11.0
+fastuuid 0.12.0
+fastuuid 0.13.3
+fastuuid 0.13.5
+fastuuid 0.14.0
+multiprocess 0.70.13
+multiprocess 0.70.14
+multiprocess 0.70.15
+multiprocess 0.70.16
+multiprocess 0.70.17
+multiprocess 0.70.19

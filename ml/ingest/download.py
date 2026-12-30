@@ -1,14 +1,18 @@
 """
 Step 2 — download and extract source distributions (sdists) from PyPI.
 
-An "sdist" is the .tar.gz of a package's actual source code. We need the
-source, not the installed wheel, because griffe reads source files.
+An "sdist" is the .tar.gz of a package's actual source code. That is what
+griffe reads. What an sdist does not say is which of its folders is the
+package: that is asked of the wheel, whose list of files is what pip
+installs, and where the sdist does not have those files the wheel's own
+are read (NOTES §45).
 
 Try it on one package:
 
     python ml/ingest/download.py click
 """
 
+import errno
 import io
 import pathlib
 import re
@@ -17,6 +21,8 @@ import tarfile
 import zipfile
 
 import httpx
+from packaging.tags import compatible_tags, cpython_tags
+from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 from packaging.version import InvalidVersion, Version
 from tenacity import (RetryError, retry, stop_after_attempt,
                       wait_exponential)
@@ -70,6 +76,54 @@ def find_github_repo(info: dict) -> str | None:
                 continue
             return f"https://github.com/{owner}/{repo}"
     return None
+
+
+# What pip takes on Linux, x86_64, with Python 3.12, best first. Written
+# out and not asked of the machine a run is on: every machine then reads
+# the same wheel of a release.
+_LINUX = ([f"manylinux_2_{n}_x86_64" for n in range(40, 4, -1)]
+          + ["manylinux2014_x86_64", "manylinux2010_x86_64",
+             "manylinux1_x86_64", "linux_x86_64"])
+_PIP_TAKES = {tag: i for i, tag in enumerate([
+    *cpython_tags((3, 12), abis=["cp312"], platforms=_LINUX),
+    *compatible_tags((3, 12), interpreter="cp312", platforms=_LINUX)])}
+
+
+def choose_wheel(files: list[dict]) -> dict | None:
+    """
+    The wheel that says what a release installs, out of the release's
+    files as PyPI lists them: {"url", "size", "filename"}, or None when
+    it has none for Python 3.
+
+    It is the one pip takes on Linux (x86_64) with Python 3.12. If pip
+    would take none of them (an old release has wheels for older Pythons
+    only, a package may be for another system), it is the one for the
+    newest Python 3, Linux before any other system. The wheels of a
+    release mostly differ in their compiled files, and only the Python
+    files are read. But not always: multiprocess has other code for each
+    Python, and its 0.70.12.1 has wheels for Python 2 alone. Those are
+    left out: held against the release before, they showed 45 changes
+    where there was none.
+    """
+    best, best_rank = None, None
+    for f in files:
+        if f["packagetype"] != "bdist_wheel" or f.get("yanked"):
+            continue
+        try:
+            tags = parse_wheel_filename(f["filename"])[3]
+        except InvalidWheelFilename:
+            continue
+        threes = [int(m.group(1) or 0) for t in tags
+                  if (m := re.fullmatch(r"(?:py|cp|pp)3(\d*)", t.interpreter))]
+        if not threes:
+            continue
+        takes = [_PIP_TAKES[t] for t in tags if t in _PIP_TAKES]
+        rank = ((1, -min(takes)) if takes else
+                (0, max(threes), any(t.platform in _LINUX for t in tags),
+                 f["filename"]))
+        if best is None or rank > best_rank:
+            best, best_rank = f, rank
+    return best and {k: best[k] for k in ("url", "size", "filename")}
 
 
 def _collect(data: dict,
@@ -129,6 +183,7 @@ def _collect(data: dict,
                 "url": sdist["url"],
                 "uploaded": sdist["upload_time_iso_8601"],
                 "is_prerelease": bool(v.is_prerelease),
+                "wheel": choose_wheel(files),
             })
     found.sort(key=lambda r: r["parsed"])
     return found, skipped
@@ -284,7 +339,8 @@ def _held_release(data: dict, version: str) -> tuple[dict | None, str]:
     parsed = Version(version)
     return {"version": version, "parsed": parsed, "url": live["url"],
             "uploaded": live["upload_time_iso_8601"],
-            "is_prerelease": bool(parsed.is_prerelease)}, ""
+            "is_prerelease": bool(parsed.is_prerelease),
+            "wheel": choose_wheel(files)}, ""
 
 
 class NotReached(Exception):
@@ -415,6 +471,106 @@ def _fetch_bytes(url: str) -> bytes:
     return r.content
 
 
+@retry(stop=stop_after_attempt(3), wait=wait_exponential(min=1, max=10))
+def _fetch_range(url: str, first: int, last: int) -> bytes:
+    """The bytes `first` to `last` of one file, both counted in, retrying
+    as above."""
+    r = httpx.get(url, timeout=120, follow_redirects=True,
+                  headers={"Range": f"bytes={first}-{last}"})
+    r.raise_for_status()
+    # 206 is the part that was asked for; a server that knows no ranges
+    # answers 200 and sends the whole file.
+    return r.content if r.status_code == 206 else r.content[first:last + 1]
+
+
+def _come(fetch, *args) -> bytes:
+    """What `fetch` brings, or NotReached when it was tried in vain."""
+    try:
+        return fetch(*args)
+    except RetryError as e:
+        why = e.last_attempt.exception()
+        raise NotReached(f"{type(why).__name__}: {why}") from e
+
+
+class RemoteFile(io.RawIOBase):
+    """
+    A file on PyPI's server, read where it lies: only the pieces that are
+    asked for are fetched, each once.
+
+    A wheel is a zip, and a zip has its list of files at its end. So what
+    a wheel of 20 MB installs is known after one or two pieces, and its
+    Python files can be read without its compiled ones.
+    """
+
+    PIECE = 1 << 17
+
+    def __init__(self, url: str, size: int):
+        self.url, self.size, self.at = url, size, 0
+        self.pieces: dict[int, bytes] = {}
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self.at
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        at = offset + {io.SEEK_SET: 0, io.SEEK_CUR: self.at,
+                       io.SEEK_END: self.size}[whence]
+        if at < 0:
+            raise OSError(errno.EINVAL, "a place before the file's start")
+        self.at = at
+        return at
+
+    def read(self, n: int = -1) -> bytes:
+        end = self.size if n is None or n < 0 else min(self.at + n, self.size)
+        if end <= self.at:
+            return b""
+        numbers = range(self.at // self.PIECE, (end - 1) // self.PIECE + 1)
+        lacking = [i for i in numbers if i not in self.pieces]
+        if lacking:
+            first = lacking[0] * self.PIECE
+            last = min((lacking[-1] + 1) * self.PIECE, self.size) - 1
+            got = _come(_fetch_range, self.url, first, last)
+            for i in range(lacking[0], lacking[-1] + 1):
+                self.pieces[i] = got[i * self.PIECE - first:][:self.PIECE]
+        start = numbers[0] * self.PIECE
+        out = b"".join(self.pieces[i] for i in numbers)[self.at - start:
+                                                        end - start]
+        self.at += len(out)
+        return out
+
+
+def open_wheel(wheel: dict) -> zipfile.ZipFile:
+    """A wheel (as choose_wheel gives it), opened on PyPI's server.
+    Raises NotReached when a piece did not come."""
+    return zipfile.ZipFile(RemoteFile(wheel["url"], wheel["size"]))
+
+
+# What a wheel keeps apart and pip puts beside everything else.
+_PUT_BESIDE = re.compile(r"[^/]+\.data/(?:purelib|platlib)/(.+)")
+
+
+def installed_files(names) -> dict[str, str]:
+    """
+    {the place below site-packages: the name in the wheel}, for the
+    Python and stub files a wheel installs where they can be imported.
+    `names` are the wheel's own names.
+    """
+    out = {}
+    for name in names:
+        beside = _PUT_BESIDE.fullmatch(name)
+        place = beside.group(1) if beside else name
+        folders = place.split("/")
+        if (place.endswith((".py", ".pyi")) and ".." not in folders
+                and not folders[0].endswith((".dist-info", ".data"))):
+            out[place] = name
+    return out
+
+
 def download_and_extract(url: str, dest: pathlib.Path) -> pathlib.Path | None:
     """
     Download an sdist, extract it into `dest`, and return the folder that
@@ -426,11 +582,7 @@ def download_and_extract(url: str, dest: pathlib.Path) -> pathlib.Path | None:
     dest = pathlib.Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
 
-    try:
-        blob = io.BytesIO(_fetch_bytes(url))
-    except RetryError as e:
-        why = e.last_attempt.exception()
-        raise NotReached(f"{type(why).__name__}: {why}") from e
+    blob = io.BytesIO(_come(_fetch_bytes, url))
 
     if url.endswith(".zip"):
         with zipfile.ZipFile(blob) as zf:

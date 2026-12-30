@@ -158,9 +158,25 @@ More in [docs/design.md](docs/design.md) and the [decision log](docs/decisions.m
 - The training label is a proxy: "a downstream package references this
   symbol", not "this change actually broke a build".
 - Usage counts come from import statements, so the scan sees module-level
-  symbols far better than methods called on objects. A count of zero means
-  "not seen in the scan", not "nobody uses it".
-- Coverage is limited to packages that publish source distributions.
+  symbols far better than methods called on objects. It follows only the
+  module names that had a change in the data on the day it was made (early
+  September 2026): `attr` was one of them and `attrs` was not. A count of
+  zero means "not seen in the scan", not "nobody uses it" (NOTES §45.8).
+- Coverage is limited to packages that publish source distributions. Code
+  that is only there compiled is compared by its stub files; a package
+  without them (hf-xet) is marked as not analysed.
+- In the data up to 19 Sep 2026, 67 releases of 22 packages have a wrong or
+  incomplete result, most of them because the files that were compared are
+  not the ones pip installs (ruff, pymupdf and pycryptodome among them). The
+  next data update corrects them; they are listed in
+  `ml/ingest/taken_back.txt` (NOTES §45).
+- Some changes in classes that inherit are missed. The comparison looks at
+  each object of the old version once, at the first place it is reached by.
+  If a class that inherited a method or a setting has its own now, that is
+  found only when this class comes first. A second run over 5,850 releases,
+  with the files read in reverse order, found 70 true changes that the data
+  lacks: 48 are new values of class attributes, 14 are about the parameters
+  of a function (NOTES §45.8). Others may be missed in both orders.
 - Python only, for now.
 - 149 of the 500 packages failed in the ingest for lack of memory, and the
   usage scan covers the latest release of about 1,500 packages only.
@@ -197,6 +213,8 @@ has that date.
 - Nightly data updates, with a "data updated on" date on the site.
 - A catch-up run for the packages that failed in the ingest.
 - Releases for older lines, published under a lower version than the newest one in the data (see Limitations).
+- Compare an inherited member in every class that has it, so that no change depends on the order the files are read in (see Limitations).
+- A new usage scan that follows every module name in the data.
 - The GitHub Action downloading fresh data from a release asset.
 - Later: GitHub Marketplace listing, more than 500 packages, lock-file support and an always-on API.
 

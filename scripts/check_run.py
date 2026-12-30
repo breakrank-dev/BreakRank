@@ -65,6 +65,14 @@ analyse it again (it leaves it with the reason `reviewed`), and this
 check names it as kept. The list is read again here: a release a run
 left as reviewed has to be on it still, and held with a verdict.
 
+A VERDICT THAT IS TAKEN BACK. ml/ingest/taken_back.txt names releases
+the data file holds with a verdict that was made from other code than
+the package's own (NOTES §45). Each is held here as that list says,
+unknown or analysis_failed, and without the rows the file has for it, as
+the run held it. The list has been looked at by both sides, so what a
+run finds for a release it calls unknown is taken as reviewed. The run
+must have read the same list.
+
 NOT ANALYSED AGAIN. A held release the run has no result for has no row
 in releases.csv and one in held_left.csv, with the reason. Nothing
 changes for it in a load. Three kinds:
@@ -117,11 +125,12 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import build_bundle as bb  # noqa: E402
 from ml.ingest.download import HELD_CHAIN, held_chain  # noqa: E402
 from ml.ingest.packages import (get_accepted_releases,  # noqa: E402
-                                get_fixed_packages)
+                                get_fixed_packages, get_taken_back)
 from ml.ingest.run_ingest import (BUNDLE, CHANGE_COLS,  # noqa: E402
                                   HELD_LEFT_COLS, PINNED_GRIFFE,
                                   PINNED_PYTHON, VERDICTS, RunFiles,
-                                  load_done, not_picked_up)
+                                  load_done, not_picked_up,
+                                  taken_back_lines)
 
 # The columns of a change that are compared, beside the key (bb.KEY:
 # package, version_to, symbol, kind, sub_target). Not user_count and
@@ -165,7 +174,13 @@ def day(value) -> str:
 def read_data_file(path: pathlib.Path) -> dict:
     """The data file: {"statuses": {package: {version: status}},
     "releases": {(package, version): (status, n_changes, day)},
-    "changes": {(package, version_to): {key: row}}}."""
+    "changes": {(package, version_to): {key: row}},
+    "taken_back": {(package, version): (status, n_changes, {key: row})}}.
+
+    The last is what the file has for the releases whose verdict is
+    taken back (packages.get_taken_back). In the other three they are as
+    that list says, without a change. Raises ValueError when the list
+    names a release the file does not hold with a verdict."""
     uri = pathlib.Path(path).resolve().as_uri() + "?mode=ro"
     con = sqlite3.connect(uri, uri=True)
     con.row_factory = sqlite3.Row
@@ -184,8 +199,24 @@ def read_data_file(path: pathlib.Path) -> dict:
                 tuple(row[k] for k in bb.KEY)] = row
     finally:
         con.close()
+    taken_back = {}
+    for key, now in get_taken_back(sha256(path)).items():
+        status, n, at = releases.get(key, (None, 0, ""))
+        if status not in VERDICTS:
+            raise ValueError(f"taken_back.txt names {' '.join(key)}, and "
+                             f"{path} holds no verdict for it")
+        taken_back[key] = (status, n, changes.pop(key, {}))
+        releases[key] = (now, 0, at)
+        statuses[key[0]][key[1]] = now
     return {"statuses": dict(statuses), "releases": releases,
-            "changes": dict(changes)}
+            "changes": dict(changes), "taken_back": taken_back}
+
+
+def looked_at(data: dict) -> set[tuple[str, str]]:
+    """The releases whose verdict was taken back and that a run may find
+    a new one for: they are on both sides' list already."""
+    return {key for key in data["taken_back"]
+            if data["releases"][key][0] == "unknown"}
 
 
 def read_run(files: RunFiles) -> dict:
@@ -258,6 +289,13 @@ def judge(data: dict, run: dict, plan: dict, held_sha256: str,
                  "data file than the one it is compared with here (sha256 "
                  f"{str(info.get('held_sha256'))[:12]}, here "
                  f"{held_sha256[:12]})")
+        taken_back = {key: data["releases"][key][0]
+                      for key in data["taken_back"]}
+        if info.get("taken_back", []) != taken_back_lines(taken_back):
+            stop("another_list", "the run read another list of verdicts "
+                 "that are taken back than ml/ingest/taken_back.txt is now "
+                 f"({len(info.get('taken_back', []))} lines then, "
+                 f"{len(taken_back)} now)")
         python = str(info.get("python", ""))
         wanted = ".".join(str(n) for n in PINNED_PYTHON)
         if info.get("griffe") != PINNED_GRIFFE:
@@ -475,7 +513,8 @@ def judge(data: dict, run: dict, plan: dict, held_sha256: str,
         "counted": sorted(counted), "limit": limit, "share": share,
         "new_releases": dict(new), "held_outside_a_chain": dict(other),
         "reviewed_used": sorted(used),
-        "reviewed_unused": sorted(set(accepted) - used),
+        "reviewed_unused": sorted(set(accepted) - used
+                                  - set(data["taken_back"])),
         "not_picked_up": run["not_picked_up"],
         "rows_in_the_run": len(plan["changes"]),
         "rows_dropped_as_duplicates": int(plan["dropped"]),
@@ -628,10 +667,10 @@ def main() -> None:
         sys.exit(f"{files.done} is not there: no run was made in "
                  f"{files.out}")
     try:
-        accepted = get_accepted_releases()
+        data = read_data_file(held_path)
+        accepted = get_accepted_releases() | looked_at(data)
     except ValueError as e:
         sys.exit(str(e))
-    data = read_data_file(held_path)
     run = read_run(files)
     plan = records(run)
     result = judge(data, run, plan, sha256(held_path), accepted,
