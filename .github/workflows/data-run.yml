@@ -45,8 +45,10 @@ jobs:
           # published data was worded by this interpreter and this griffe
           # (run_ingest.unpinned, PINNED_GRIFFE, PINNED_PYTHON).
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: requirements.txt
+          # NO PIP CACHE. This job unpacks 2,000 foreign source archives and
+          # would save the cache afterwards, and the load — which holds the
+          # secret — would restore it. Paying for the install twice is the
+          # cheaper side of that trade.
 
       - name: Install the requirements
         run: python -m pip install -r requirements.txt
@@ -92,6 +94,17 @@ jobs:
           SCAN_PACKAGES: "1500"
         timeout-minutes: 90
         run: |
+          # The scan takes the module names it follows from the run's rows, so
+          # without them it exits 1 — the same code an outage gives, which the
+          # retry below would then read as one and wait five minutes for. Say
+          # the real thing instead. A run of the whole list always has rows; a
+          # trial small enough to break nothing does not.
+          if [ ! -s data/changes.csv ]; then
+            echo "data/changes.csv is missing or empty: this run found no"
+            echo "breaking change, so the scan has no module names to follow."
+            echo "A scan of nothing is not an outage and is not retried."
+            exit 1
+          fi
           # Exit code 1 means more than 5% of the packages could not be had
           # (run_usage.MAX_LOST). That is an outage, not the packages: wait,
           # then ask once more. The rerun reads usage_packages.csv, which

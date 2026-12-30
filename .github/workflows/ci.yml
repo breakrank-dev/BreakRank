@@ -80,8 +80,9 @@ jobs:
         with:
           # Exactly 3.12, as the ingest and the data file require.
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: requirements.txt
+          # No pip cache here either, so that this job and the two data
+          # workflows install the same way: nothing they build is carried
+          # between a job that unpacks foreign archives and one with a secret.
 
       - name: Install dependencies
         run: python -m pip install -r requirements.txt

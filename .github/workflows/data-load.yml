@@ -83,6 +83,9 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > "$RUNNER_TEMP/wf.json"
           path=$(jq -r '.path' "$RUNNER_TEMP/wf.json")
+          # The API may give the path with the ref on it, as
+          # ".github/workflows/data-run.yml@main". Cut from the @ on.
+          path=${path%%@*}
           status=$(jq -r '.status' "$RUNNER_TEMP/wf.json")
           conclusion=$(jq -r '.conclusion' "$RUNNER_TEMP/wf.json")
           branch=$(jq -r '.head_branch' "$RUNNER_TEMP/wf.json")
@@ -165,8 +168,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: requirements.txt
+          # NO PIP CACHE. This job holds the secret, and a cache the run saved
+          # after unpacking 2,000 foreign archives is not something it should
+          # be able to restore. Neither of the two caches anything.
 
       - name: Install the requirements
         run: python -m pip install -r requirements.txt
