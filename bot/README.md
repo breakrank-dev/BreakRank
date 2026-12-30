@@ -46,9 +46,11 @@ The result of each package is one of four:
 - It does not comment on pull requests from forks: their token cannot
   write. The example workflow below skips them.
 - It sends your code nowhere. Everything runs inside your repository's own
-  GitHub Actions run; the fixer works offline from the data file it carries.
-  The only network use is pip downloading the old version's wheel from your
-  package index, and the GitHub API call that posts the comment.
+  GitHub Actions run; the fixer works offline from a data file. The only
+  network use is fetching the newest data file from this repository's
+  releases (the one it carries is used when that fails), pip downloading
+  the old version's wheel from your package index, and the GitHub API call
+  that posts the comment.
 
 ## Limits
 

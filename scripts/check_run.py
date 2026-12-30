@@ -123,6 +123,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import build_bundle as bb  # noqa: E402
+from fixer.bundle import short_message, short_value  # noqa: E402
 from ml.ingest.download import HELD_CHAIN, held_chain  # noqa: E402
 from ml.ingest.packages import (get_accepted_releases,  # noqa: E402
                                 get_fixed_packages, get_taken_back)
@@ -195,6 +196,10 @@ def read_data_file(path: pathlib.Path) -> dict:
         for r in con.execute("SELECT * FROM change"):
             row = dict(r)
             row["sub_target"] = row["sub_target"] or ""
+            # A file from before January 2027 has long values in full.
+            row["message"] = short_message(row["kind"], row["message"])
+            for side in ("old_value", "new_value"):
+                row[side] = short_value(row["kind"], row[side])
             changes[(row["package"], row["version_to"])][
                 tuple(row[k] for k in bb.KEY)] = row
     finally:

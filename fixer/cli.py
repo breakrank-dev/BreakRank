@@ -20,6 +20,10 @@ nothing.
         before --to and says so in its header.
     python -m fixer --bundle path/to/breakrank.sqlite ...
     python -m fixer --list
+    python -m fixer --update
+        fetches the newest data file from BreakRank's releases on GitHub;
+        the tool uses it from then on, or with --bundle it goes to that
+        file. Nothing else here uses the network (fixer/update.py).
 
 The project defaults to the current directory. The old version's bases
 and signatures are read with griffe from the environment when the
@@ -48,6 +52,7 @@ from fixer.locate import locate
 from fixer.oldapi import OldApi
 from fixer.report import rank_report, report
 from fixer.rewrite import apply, decide, render
+from fixer.update import UpdateError, update
 
 
 def read_environment(package: str, env: str | None
@@ -139,10 +144,24 @@ def run(argv: list[str] | None = None) -> int:
                          "without reading the project")
     ap.add_argument("--list", action="store_true",
                     help="list the packages the bundle holds and exit")
+    ap.add_argument("--update", action="store_true",
+                    help="fetch the newest data file from BreakRank's "
+                         "releases on GitHub, use it from now on, and exit; "
+                         "the only option that uses the network")
     ap.add_argument("--version", action="version",
                     version=f"breakrank-fix {__version__}")
     args = ap.parse_args(argv)
 
+    if args.update:
+        if args.package or args.list:
+            ap.error("--update stands alone")
+        try:
+            print(update(args.bundle and pathlib.Path(args.bundle)))
+        except (UpdateError, OSError) as e:
+            print(f"{e}\nThe data file that was in use stays in use.",
+                  file=sys.stderr)
+            return 2
+        return 0
     try:
         bundle = Bundle(args.bundle) if args.bundle else Bundle.default()
     except BundleError as e:

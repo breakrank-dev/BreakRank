@@ -4,6 +4,8 @@ May this run be loaded into this table? (NOTES §44)
     python scripts/check_table.py                     the run in data/
     python scripts/check_table.py --out data/catchup --held latest.sqlite
     python scripts/check_table.py --taken-back        print SQL, and end
+    python scripts/check_table.py --no-run --held data/next/breakrank.sqlite
+                                                      after the load
 
 The second check of a run that starts from the published data, made in
 the job that loads it, just before the load. scripts/check_run.py held
@@ -75,6 +77,16 @@ check_table.json in the run's folder has every list in full.
    does not send would be left behind as superseded. On a release of the
    data file that stops the load. On any other it is counted: those are
    scripts/db_prune.py's to remove, by hand, with the owner's connection.
+
+AFTER THE LOAD. scripts/next_bundle.py makes the next data file from the
+run's files and the one the run started from, and does not ask the
+table. Before that file is published, --no-run makes part 1 alone, with
+--held naming it: the table has to hold it, row for row.
+
+WHAT IS READ is every row, with the long attribute values shortened, as
+the data file has them. The database does that (SHORT_DETAIL). Neon's
+free plan stops a project that has sent 5 GB in a month, and one check
+of 500 packages is 31 MB like this, where it was 71 (NOTES §47).
 """
 
 import argparse
@@ -89,6 +101,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import check_run as cr  # noqa: E402
 import ml.db as db  # noqa: E402
+from fixer.bundle import LONG_MESSAGE, short_message  # noqa: E402
 from ml.ingest.packages import get_accepted_releases  # noqa: E402
 from ml.ingest.run_ingest import BUNDLE, VERDICTS, RunFiles  # noqa: E402
 from ml.model.ship import SHIPPED_LABEL, path_version  # noqa: E402
@@ -99,6 +112,25 @@ COLUMNS = ["is_private", "module_depth", "is_top_level", "in_dunder_all",
 
 # The statuses that are no verdict: the release was not compared.
 NO_VERDICT = ("no_baseline", "unknown", "analysis_failed")
+
+# A row's detail with its message as fixer/bundle.py's short_message has
+# it. The two have to agree to the character. length() and left() count
+# characters, as Python does.
+SHORT_DETAIL = f"""
+    CASE WHEN b.kind = 'ATTRIBUTE_CHANGED_VALUE'
+              AND length(b.detail->>'griffe_message') > {LONG_MESSAGE}
+         THEN (SELECT jsonb_set(b.detail, '{{griffe_message}}', to_jsonb(
+                          left(x.words, {LONG_MESSAGE} - length(x.ending))
+                          || x.ending))
+                 FROM (SELECT b.detail->>'griffe_message' AS words,
+                              '... ['
+                              || length(b.detail->>'griffe_message')
+                              || ' characters, sha256 '
+                              || encode(sha256(convert_to(
+                                     b.detail->>'griffe_message', 'UTF8')),
+                                     'hex')
+                              || ']' AS ending) AS x)
+         ELSE b.detail END"""
 
 
 def same_number(a, b) -> bool:
@@ -136,7 +168,7 @@ def read_table(conn, caps: dict) -> dict:
          inherited_by, detail, score) in conn.execute(text(f"""
             SELECT p.name, r.version, b.symbol_path, b.kind, {sub},
                    b.is_private, b.module_depth, b.is_top_level,
-                   b.in_dunder_all, {inherited}, b.detail, pr.score
+                   b.in_dunder_all, {inherited}, {SHORT_DETAIL}, pr.score
             FROM breakage b
             JOIN release r ON r.id = b.release_id
             JOIN package p ON p.id = r.package_id
@@ -172,9 +204,12 @@ def sending(run: dict) -> dict:
     rows = {}
     for r in sent:
         package, version = back[r["release_id"]]
+        detail = json.loads(r["detail"])
+        detail["griffe_message"] = short_message(r["kind"],
+                                                 detail["griffe_message"])
         rows[(package, version, r["symbol_path"], r["kind"],
               r["sub_target"])] = {
-            **{c: r[c] for c in COLUMNS}, "detail": json.loads(r["detail"])}
+            **{c: r[c] for c in COLUMNS}, "detail": detail}
     scores = {(k[0], str(k[1]), k[2], k[3], k[4]): float(s)
               for k, s in db.path_score_map(changes).items()}
     releases = {(r["package"], str(r["version"])): {
@@ -198,8 +233,9 @@ def differs_in(table: dict, full: tuple, row: dict) -> list[str] | None:
     older = (table["releases"].get(full[:2]) or {}).get("version_from")
     paths = [p for p in str(row["export_paths"] or "").split(";") if p]
     counts = [table["usage"].get(s, 0) for s in [row["symbol"]] + paths]
+    words = short_message(row["kind"], detail.get("griffe_message") or "")
     return [what for what, wrong in (
-        ("message", detail.get("griffe_message") != row["message"]),
+        ("message", words != row["message"]),
         ("is_private", have["is_private"] != bool(row["is_private"])),
         ("module_depth", have["module_depth"] != int(row["module_depth"])),
         ("inherited_by", have["inherited_by"]
@@ -499,7 +535,7 @@ BEGIN
 END $$;"""
 
 
-def describe(first: dict, second: dict, show: int = 12) -> str:
+def describe(first: dict, second: dict | None, show: int = 12) -> str:
     lines = ["1. THE TABLE AGAINST THE DATA FILE",
              f"  {first['file_rows_the_same']:,} of the data file's "
              f"{first['file_rows']:,} rows are in the table and the same"]
@@ -529,6 +565,11 @@ def describe(first: dict, second: dict, show: int = 12) -> str:
                  f"{first['rows_on_releases_the_file_does_not_hold']:,} rows "
                  f"on {first['releases_the_file_does_not_hold_with_rows']:,}"
                  " releases the data file does not hold.")
+    if second is None:
+        return "\n".join(lines + ending(
+            first["stops"], show, "THE TABLE HOLDS THE DATA FILE.",
+            "STOP: {} reason(s) not to publish the data file",
+            "It is not to be published."))
     lines += ["", "2. THE RUN AGAINST THE TABLE",
               f"  the load would send {second['rows_sent']:,} rows and "
               f"{second['releases_sent']:,} releases"]
@@ -560,15 +601,18 @@ def describe(first: dict, second: dict, show: int = 12) -> str:
                      "release(s) outside the data file would be left "
                      "behind as superseded:\n  scripts/db_prune.py's to "
                      "remove, with the owner's connection.")
-    stops = first["stops"] + second["stops"]
-    lines.append("")
+    return "\n".join(lines + ending(
+        first["stops"] + second["stops"], show, "THE LOAD MAY RUN.",
+        "STOP: {} reason(s) not to load", "Nothing is to be loaded."))
+
+
+def ending(stops: list, show: int, good: str, bad: str, last: str) -> list:
+    """The last lines of what is printed: may it go on, or why not."""
     if not stops:
-        lines.append("THE LOAD MAY RUN.")
-        return "\n".join(lines)
+        return ["", good]
     by = collections.Counter(s["why"] for s in stops)
-    lines.append(f"STOP: {len(stops)} reason(s) not to load ("
-                 + ", ".join(f"{n} {w}" for w, n in sorted(by.items()))
-                 + ")")
+    lines = ["", bad.format(len(stops)) + " ("
+             + ", ".join(f"{n} {w}" for w, n in sorted(by.items())) + ")"]
     shown = collections.Counter()
     for s in stops:
         shown[s["why"]] += 1
@@ -581,8 +625,7 @@ def describe(first: dict, second: dict, show: int = 12) -> str:
         if n > show:
             lines.append(f"  [{why}] ... and {n - show:,} more "
                          "(check_table.json has them all)")
-    lines.append("Nothing is to be loaded.")
-    return "\n".join(lines)
+    return lines + [last]
 
 
 def main() -> None:
@@ -599,7 +642,14 @@ def main() -> None:
                     help="print the SQL that takes back in the table what "
                          "ml/ingest/taken_back.txt takes back, and end: no "
                          "run is looked at and no database is asked")
+    ap.add_argument("--no-run", action="store_true",
+                    help="after a load: only whether the table holds the "
+                         "data file --held names, the one that "
+                         "scripts/next_bundle.py made from the run; the "
+                         "run's files are not read")
     args = ap.parse_args()
+    if args.no_run and args.held is None:
+        ap.error("--no-run needs --held, the data file made from the run")
 
     files = RunFiles(args.out)
     held_path = BUNDLE if args.held is None else args.held
@@ -615,10 +665,10 @@ def main() -> None:
         return
     from sqlalchemy import text
 
-    if not files.done.exists():
+    if not (args.no_run or files.done.exists()):
         sys.exit(f"{files.done} is not there: no run was made in "
                  f"{files.out}")
-    send = sending(cr.read_run(files))
+    send = None if args.no_run else sending(cr.read_run(files))
 
     engine = db.connect()
     with engine.connect() as conn:
@@ -628,9 +678,17 @@ def main() -> None:
         caps = db.check_schema(conn, False)
         table = read_table(conn, caps)
         newer = (db.given_by_newer(conn, send["known"], caps)
-                 if send["lacks"] else [])
+                 if send and send["lacks"] else [])
 
     first = table_against_file(table, data)
+    if args.no_run:
+        print(f"The data file {held_path} and the table\n")
+        print(describe(first, None))
+        (files.out / "check_table_after.json").write_text(json.dumps(
+            {"may_be_published": not first["stops"],
+             "table_against_file": first}, indent=1, default=str) + "\n",
+            encoding="utf-8")
+        sys.exit(1 if first["stops"] else 0)
     second = run_against_table(table, send, data, accepted, newer)
     print(f"The run in {files.out}, the data file {held_path}, and the "
           "table\n")
