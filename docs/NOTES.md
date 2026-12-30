@@ -15623,3 +15623,23 @@ was written, and got a check.
   after 90 days.
 - **numpy has no verdicts**: griffe stops with a CyclicAliasError on
   every pair of its releases, 2.6.0 of 28 Dec too. This is as it was.
+
+### 47.8 The checks on the first machine (30 Dec)
+
+The eight test scripts were run once each on the first machine on
+30 Dec, in the foreground, from the repository root, at 4b145d8, the
+second commit of this branch, each with `PYTHONDONTWRITEBYTECODE=1
+.venv/bin/python -B` and the script's name. The last ended at 13:15 IST
+by that machine's clock.
+
+- scripts/test_next_bundle.py: 51 checks of 51 in 4.1 seconds.
+- scripts/test_fixer_bundle.py: 50 checks of 50 in 0.7 seconds.
+- scripts/test_fixer_locate.py: 75 checks of 75 in 2.0 seconds.
+- scripts/test_fixer_rewrite.py: 70 checks of 70 in 2.2 seconds.
+- scripts/test_check_run.py: 59 checks of 59 in 10.8 seconds.
+- scripts/test_check_table.py: 49 checks of 49 in 2.7 seconds.
+- scripts/test_ingest_held.py: 156 checks of 156 in 37.8 seconds.
+- scripts/test_usage_scan.py: 25 checks of 25 in 1.8 seconds.
+
+macOS 27.3.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
+database was used, and no ingest was run on that machine.
