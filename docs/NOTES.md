@@ -15468,3 +15468,28 @@ them.
 
 **A use in a package's tests counts**, as it always did: `pytest` is the
 most used module.
+
+### 46.8 The checks on the first machine (30 Dec)
+
+The eight test scripts were run once each on the first machine on
+30 Dec, in the foreground, from the repository root, at e6e84db, the
+second commit of this branch, each with `PYTHONDONTWRITEBYTECODE=1
+.venv/bin/python -B` and the script's name. The last ended at 12:47 IST
+by that machine's clock.
+
+- scripts/test_usage_scan.py: 25 checks of 25 in 1.6 seconds.
+- scripts/test_db_loader.py: 136 checks of 136 in 0.9 seconds.
+- scripts/test_ingest_fields.py: 62 checks of 62 in 0.7 seconds.
+- scripts/test_ingest_held.py: 156 checks of 156 in 19.2 seconds.
+- scripts/test_ingest_run.py: 106 checks of 106 in 55.7 seconds.
+- scripts/test_ingest_wheel.py: 83 checks of 83 in 1.6 seconds.
+- scripts/test_check_run.py: 59 checks of 59 in 4.9 seconds.
+- scripts/test_check_table.py: 49 checks of 49 in 1.3 seconds.
+
+macOS 27.3.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
+database was used, and no ingest was run on that machine.
+
+For 46.7 the list of failures of September's scan was read, which is on
+this machine only (`data/usage_failures.csv`, 92 packages). It has a
+RecursionError for: asttokens, basedpyright, executing, sympy.
+That is 49 of the 49 rows named there.
