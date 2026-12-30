@@ -15290,3 +15290,206 @@ macOS 27.3.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
 database was used, and no ingest was run on that machine: the children
 of these tests are stand-ins or work on packages written by the tests,
 and nothing is fetched.
+
+## 46. The usage scan, mended before its counts are loaded (30 Dec)
+
+The API side agreed on 30 Dec to 45.8's proposal: the usage scan is made
+from the run's own rows, before the load, and its counts are loaded with
+the rows. Until now a scan was started by hand, on one machine, and its
+result was looked at. From now on it is a step between two others. So it
+was read again, and held against what pip installs.
+
+### 46.1 What was wrong with it
+
+**A package could count as a user of its own names.** A scan leaves out
+what a package uses of itself. What is its own was asked of the folders
+in its source archive, by the guess of 45.1. In the scan of 45.8, 12,521
+of the 90,094 uses it wrote down were of this kind, in 13 packages:
+google-cloud-aiplatform 11,165, langgraph 420, grpcio 329, ruamel-yaml
+214, multiprocess 147, matplotlib 103, and seven more with 143 together.
+The site would have said of `uuid_utils.uuid6` that one of the scanned
+packages imports it. That one was uuid-utils.
+
+**Where many packages share one top folder, their use of each other was
+left out.** google-cloud-storage has its code in `google/cloud/storage`,
+and was taken to own all of `google`. So nothing it uses of
+`google.auth` or `google.api_core` counted, and the same in `azure`,
+`opentelemetry` and `snowflake`. This is older than the last weeks: the
+counts of September have it too.
+
+**One file could lose a package.** In sympy, executing, asttokens and
+basedpyright one file has an expression that is nested too deep for the
+scan's walk. The error ended the whole package, and sympy is one of the
+two packages that use mpmath.
+
+**The alarm could be swallowed** by a download's retry (F34).
+
+**It ended with 0 whatever came of it.** On a day on which PyPI cannot
+be reached it would have written a short list of counts, and the load
+would have taken it.
+
+**An earlier scan's count stayed.** The load adds and updates. A name
+that had three users in September and has none today kept its three,
+beside counts made in December.
+
+### 46.2 What it does now
+
+- *What is a package's own is asked of the files pip installs*, one by
+  one (`own_modules`), as the ingest does it since 45.2. A name is a
+  package's own when it lies in a module that comes with the package. A
+  shared top folder is nobody's, also when a package ships an
+  `__init__.py` there that says so (databricks, dbt, backports). Of the
+  409 module names of the run, 11 are folders that several of the 1,500
+  packages install into.
+- *A file that cannot be walked is left out*, and not its package.
+- *What could not be had is asked for once more* at the end. If more
+  than 5% of the packages could not be had, the exit code is 1, and the
+  same command again asks only for those. A package without a source
+  archive is not counted: there is nothing to have.
+- *It works in the run's folder* (`--out`, as the ingest has it) and
+  refuses a folder with the frozen data. A scan is not carried on after
+  the rows have changed.
+- *The load refuses* a scan that is not finished or was made for other
+  rows. Counts without a `usage.json` are loaded as before.
+
+### 46.3 The conditions of the API side
+
+They came with the approval of the part before this one, on 30 Dec.
+
+**A name that has a count today and is not found by the new scan is set
+to 0**, so that old and new counts are not mixed. The load does it with
+an update, as its role deletes nothing. The API reads a 0 and a name
+that is not in the table alike. A 0 says that nobody imports the name,
+so every name in the table has to be looked for, and the run's rows are
+not enough for that: the releases on the reviewed list keep their rows
+in the table and have none in the run. `cython.exceptval` of cython
+3.3.0 is one, and two packages import it. So the scan follows the module
+names of the run, 409, and those of the data file it started from, which
+adds `cython`: 410. The names of the verdicts that are taken back (45.5)
+are left out, as their rows are out of the table before the load:
+`utils`, `bench`, `python3` and nine more. The table is the union of all
+earlier runs and can still hold a name under another module. The load
+counts those apart and names the modules.
+
+**The scan's date and its list of 1,500 packages are kept with the
+run.** `usage.json` says when the scan was made and of which day the
+list of the most downloaded packages is, and `usage_packages.csv` has
+the list itself: each package by rank, the version that was read, how
+many names it uses, or why it was not read. The scan of September wrote
+down which packages it was done with, and neither their versions nor its
+date.
+
+**The files of the scan belong to the run.** The rehearsal and the
+production load use the same ones, as they use the same rows.
+
+### 46.4 The scan again
+
+The same rows and the same list of 1,500 packages as on 29 Dec, on 30
+Dec, two workers on two cores: 9 minutes, where 45.8 took 21 beside
+other jobs. 1,465 packages were read, 34 have no source to read, one
+could not be unpacked (py-vapid).
+
+| | 29 Dec | 30 Dec |
+|---|---|---|
+| pairs of a package and a name it uses | 90,094 | 88,981 |
+| names in use | 40,537 | 31,844 |
+| packages that use a name in `google.auth` | 37 | 71 |
+| rows a load sends that have a count | 827 | 890 |
+| releases with at least one such row | 300 | 320 |
+| of these, only thanks to a name that is new in the data | 52 of 28 packages | 53 of 29 packages |
+
+12,567 pairs are gone: the 12,521, and 46 of packages that have a newer
+release since. 11,454 are new, among them 4,605 under `google`, 2,261
+under `azure` and 1,821 under `opentelemetry`. Of the google packages 4
+were users of `google.auth`, and 36 are. Of the rows 71 get a count and
+8 lose one: `uuid_utils` five, `grpc` two, `google.cloud.aiplatform`
+one. All eight had the package itself as their only user.
+
+So three numbers of 45.8 are corrected here: 40,537 names in use, 52
+releases of 28 packages, and 27 packages that import
+`ChannelCredentials` (26 today).
+
+### 46.5 On a real PostgreSQL
+
+The run of 45.4 with these counts was loaded into a PostgreSQL 16 whose
+table was rebuilt from the data file, in the order of 45.6 and as the
+load role, with INSERT and UPDATE on `usage_index`. Today's table also
+holds the names of September's scan that no row has, nearly all of its
+39,154. The scan of 29 Dec, which counted in the same way, stood in for
+them, so the table had 40,505 names with a count before the load.
+
+The load took 9 seconds. 12,364 names were not found again and are 0
+now, all of them under modules the scan followed. 12,263 of them had no
+other user on 29 Dec than the package they are in. **So the load will
+say of thousands of names that they are 0 now, and that is as it should
+be.** A second load changes no count. `check_table.py` stops after such
+a load, as 45.8 says: the published data file has September's counts,
+and the new one comes from this table.
+
+### 46.6 The tests
+
+`scripts/test_usage_scan.py` is new, with 25 checks, and needs no
+network: a small PyPI of twenty packages is written to a temp folder,
+among them a package whose archive leads to the wrong folder, four that
+share one, one with a compiled module only and two without a wheel.
+`scripts/test_db_loader.py` has 136 checks, nine more. 51 conditions
+were broken one at a time, and a test noticed each. Three of them had
+gone unnoticed at first: a line that is there twice, the hour a scan was
+begun, and the command handing the scan on to the load. Three checks
+were added or changed for them.
+
+### 46.7 What is left open
+
+**The labels of the frozen data miss positives, for three reasons.** A
+name counts as used there when at least one package was found that uses
+it, by any of its paths: 868 rows. Held against this scan, rows without
+a count that do have a user were missed:
+
+- 22 because their module name was not followed (45.8), about one in
+  forty;
+- 7 because their only users are sister packages in a shared folder;
+- up to 49 because their only user is one of the four packages of 46.1
+  that one deep file loses: 28 of mpmath (sympy), 18 of
+  typing_extensions (basedpyright), 2 of asttokens, 1 of pygments. This
+  holds as far as the scan of September lost the same four, and 46.8
+  says whether it did.
+
+The frozen files stay as they are (45.9). The write-up in January says
+this, as the API side asked for the first of the three.
+
+**When these counts are loaded, the README's lines on the usage scan
+change**: its "early September", its number of names, and that it
+followed only some of the module names.
+
+**34 of the 1,500 packages are not read**, as they have no source
+archive (33) or one that the scan cannot make out (1). torch, tensorflow
+and ray are among them. Their wheels could be read, as the ingest reads
+them.
+
+**A use in a package's tests counts**, as it always did: `pytest` is the
+most used module.
+
+### 46.8 The checks on the first machine (30 Dec)
+
+The eight test scripts were run once each on the first machine on
+30 Dec, in the foreground, from the repository root, at e6e84db, the
+second commit of this branch, each with `PYTHONDONTWRITEBYTECODE=1
+.venv/bin/python -B` and the script's name. The last ended at 12:47 IST
+by that machine's clock.
+
+- scripts/test_usage_scan.py: 25 checks of 25 in 1.6 seconds.
+- scripts/test_db_loader.py: 136 checks of 136 in 0.9 seconds.
+- scripts/test_ingest_fields.py: 62 checks of 62 in 0.7 seconds.
+- scripts/test_ingest_held.py: 156 checks of 156 in 19.2 seconds.
+- scripts/test_ingest_run.py: 106 checks of 106 in 55.7 seconds.
+- scripts/test_ingest_wheel.py: 83 checks of 83 in 1.6 seconds.
+- scripts/test_check_run.py: 59 checks of 59 in 4.9 seconds.
+- scripts/test_check_table.py: 49 checks of 49 in 1.3 seconds.
+
+macOS 27.3.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
+database was used, and no ingest was run on that machine.
+
+For 46.7 the list of failures of September's scan was read, which is on
+this machine only (`data/usage_failures.csv`, 92 packages). It has a
+RecursionError for: asttokens, basedpyright, executing, sympy.
+That is 49 of the 49 rows named there.

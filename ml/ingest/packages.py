@@ -76,6 +76,13 @@ def get_top_packages(limit: int = 2000, use_cache: bool = True) -> list[dict]:
     ]
 
 
+def top_list_date() -> str:
+    """The day the list get_top_packages() gives was made, as the list
+    itself says it, or "" when it does not. The list changes every month,
+    and which one a scan was made from is a part of its result."""
+    return str(_fetch_raw().get("last_update") or "")[:10]
+
+
 # The list the ingest runs on. Its own first lines say where it comes from.
 FIXED_LIST = pathlib.Path(__file__).with_name("top_packages.txt")
 

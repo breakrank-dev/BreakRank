@@ -7,6 +7,8 @@ Load the pipeline's CSVs into Postgres. The last piece before the site works.
     python ml/db.py --scores --ranker model   # the model's, the fallback
     python ml/db.py --no-usage --path-scores  # a run that started from the
                                               # published data (the workflow)
+    python ml/db.py --path-scores             # the same, with the counts of
+                                              # a usage scan of its rows
 
 Reads  data/packages.csv        -> package
        data/changes.csv         -> release, breakage (minus the rows that
@@ -17,7 +19,8 @@ Reads  data/packages.csv        -> package
                                    release_plan)
        data/signatures.csv      -> signature_change (optional; migration
                                    008)
-       data/usage.csv           -> usage_index
+       data/usage.csv           -> usage_index, by what data/usage.json
+                                   says of the scan (optional)
        with --scores, the ranker that ships (NOTES §36.2), path length:
        artifacts/path_metrics.json -> model_run
        data/features.csv, holdout.csv -> prediction, minus public_depth
@@ -76,6 +79,14 @@ it is. Two more rules guard what the table holds, in every load:
   compared with. A table that holds such values refuses them (lacking,
   given_by_newer), so nobody has to remember which files are older.
 
+COUNTS OF A USAGE SCAN (NOTES §46, from 30 Dec 2026). Without --no-usage the
+counts in data/usage.csv are written. data/usage.json says which scan
+they are from, and the load refuses one that is not finished or was made
+for another changes.csv (load_scan). A name that has a count in the table
+from an earlier scan, and that this scan did not find, is set to 0, so
+that no count of another scan stands beside its own. Nothing is deleted
+for that.
+
 The database is the boundary between the two halves of this project. The
 pipeline writes, the API reads, neither calls the other's code — which
 makes the column meanings the interface. So this follows the frozen
@@ -109,6 +120,7 @@ stops and explains.
 
 import argparse
 import ast
+import hashlib
 import json
 import os
 import pathlib
@@ -134,6 +146,8 @@ CHANGES, PACKAGES, USAGE = (DATA / "changes.csv", DATA / "packages.csv",
                             DATA / "usage.csv")
 RELEASES = DATA / "releases.csv"
 SIGNATURES = DATA / "signatures.csv"
+# What the usage scan says of itself (ml/ingest/run_usage.py).
+SCAN = DATA / "usage.json"
 
 # moved_to IS NOT LOADED YET. It says where a removed object seems to
 # have gone, and it is a guess from names (api_extract.moved_to_of). The
@@ -325,6 +339,29 @@ def release_rows(changes: pd.DataFrame) -> list[dict]:
 
     out = pd.concat([later, pd.DataFrame(earlier)], ignore_index=True)
     return out.astype(object).where(pd.notna(out), None).to_dict("records")
+
+
+def load_scan() -> dict | None:
+    """What the usage scan behind data/usage.csv says of itself, or None
+    for counts from before 30 Dec 2026, when it said nothing.
+
+    Stops when the scan is not finished, or was made for other rows than
+    today's: the scan follows the module names of the rows it is given,
+    so for a name that is new since there would be no count, and a count
+    that is not there reads as "nobody imports it" (NOTES §45.8, §46)."""
+    if not SCAN.exists():
+        return None
+    scan = json.loads(SCAN.read_text(encoding="utf-8"))
+    if not scan.get("finished_at"):
+        sys.exit(f"{SCAN}: the usage scan is not finished. Run "
+                 "ml/ingest/run_usage.py again, or load with --no-usage.")
+    digest = hashlib.sha256(CHANGES.read_bytes() if CHANGES.exists()
+                            else b"").hexdigest()
+    if scan.get("changes_sha256") != digest:
+        sys.exit(f"{SCAN}: the usage scan was made for another changes.csv "
+                 f"(sha256 {str(scan.get('changes_sha256'))[:12]}, now "
+                 f"{digest[:12]}). Make it again, or load with --no-usage.")
+    return scan
 
 
 def load_releases() -> pd.DataFrame | None:
@@ -1199,7 +1236,7 @@ def executemany(conn, sql: str, rows: list[dict]) -> None:
 def write_all(conn, changes, usage, packages, caps, score_map,
               releases=None, metrics=None, signatures=None,
               accepted=frozenset(), write_usage=True,
-              add_scores=False) -> None:
+              add_scores=False, scan=None) -> None:
     """Every write, in one transaction. `metrics` is the model_run row the
     scores go under: artifacts/metrics.json (METRICS) unless given, or
     path length's, PATH_METRICS (NOTES §36.2). `signatures` is
@@ -1209,7 +1246,8 @@ def write_all(conn, changes, usage, packages, caps, score_map,
     leaves usage_index alone (--no-usage). `add_scores` True makes
     `score_map` path length's scores for this load's rows, added and
     updated under the model_run row that is there, with nothing deleted
-    and no model_run row written (--path-scores)."""
+    and no model_run row written (--path-scores). `scan` is what the
+    usage scan says of itself (load_scan), or None."""
     from sqlalchemy import text
 
     pkgs = package_rows(changes, packages)
@@ -1462,6 +1500,28 @@ def write_all(conn, changes, usage, packages, caps, score_map,
                 SET user_count = EXCLUDED.user_count, computed_at = now()
         """, urows)
         print(f"  usage_index   {len(urows):>7,}")
+        if scan:
+            # A NAME THIS SCAN DID NOT FIND HAS THE COUNT 0. An earlier
+            # scan's count would stay beside the new ones and look like
+            # them. The scan follows the module names of the run and of
+            # the data file it started from, so nearly every name in the
+            # table was looked for. The few that were not are counted
+            # apart: there the 0 means that nobody has looked. An update,
+            # as the load role may delete nothing.
+            gone = [s for s, in conn.execute(text("""
+                UPDATE usage_index SET user_count = 0, computed_at = now()
+                WHERE user_count <> 0 AND NOT symbol_path = ANY(:found)
+                RETURNING symbol_path
+            """), {"found": [r["symbol_path"] for r in urows]}).fetchall()]
+            print(f"                {len(gone):>7,}   an earlier scan had "
+                  "counted and this one did not find: 0 now")
+            unseen = {s.split(".")[0] for s in gone} - set(scan["followed"])
+            if unseen:
+                n = sum(s.split(".")[0] in unseen for s in gone)
+                print(" " * 26 + f"{n:,} of them under module names it did "
+                      "not follow:\n" + " " * 26
+                      + ", ".join(sorted(unseen)[:12])
+                      + (", ..." if len(unseen) > 12 else ""))
     else:
         print("  usage_index   not written (--no-usage)")
 
@@ -1689,7 +1749,8 @@ def score_everything(ranker: str = "model") -> dict:
 
 
 def dry_run(changes, usage, packages, releases=None,
-            signatures=None, write_usage=True, add_scores=False) -> None:
+            signatures=None, write_usage=True, add_scores=False,
+            scan=None) -> None:
     # Filtered to the packages the writer will create, as write_all does,
     # so the preview counts the same rows the load will write.
     names = {p["name"] for p in package_rows(changes, packages)}
@@ -1774,7 +1835,11 @@ def dry_run(changes, usage, packages, releases=None,
           + ("" if LOAD_MOVED_TO else
              f" ({moved:,} in the file are not loaded: LOAD_MOVED_TO is "
              "False)"))
-    print(f"  usage_index   {len(usage):>7,}" if write_usage else
+    print(f"  usage_index   {len(usage):>7,}" + (
+              f"   from a scan of {scan['scanned']:,} packages for "
+              f"{len(scan['followed']):,} module names;\n" + " " * 26
+              + "a count of an earlier scan that it did not find again "
+              "is set to 0" if scan else "") if write_usage else
           "  usage_index   not written (--no-usage)")
     if add_scores:
         print(f"  prediction    {len(path_score_map(changes)):>7,}   path "
@@ -1853,6 +1918,7 @@ def main() -> None:
     # one that takes nothing (scripts/test_path_ships.py).
     changes, usage, packages = (load_frames(no_usage=True) if args.no_usage
                                 else load_frames())
+    scan = None if args.no_usage else load_scan()
     releases = load_releases()
     signatures = load_signatures()
     print(f"{len(changes):,} changes   {len(usage):,} used symbols   "
@@ -1869,7 +1935,8 @@ def main() -> None:
 
     if args.dry_run:
         dry_run(changes, usage, packages, releases, signatures,
-                write_usage=not args.no_usage, add_scores=args.path_scores)
+                write_usage=not args.no_usage, add_scores=args.path_scores,
+                scan=scan)
         return
 
     try:
@@ -1889,7 +1956,8 @@ def main() -> None:
         caps = check_schema(conn, args.allow_missing_sub_target)
         write_all(conn, changes, usage, packages, caps, score_map, releases,
                   metrics=metrics, signatures=signatures, accepted=accepted,
-                  write_usage=not args.no_usage, add_scores=args.path_scores)
+                  write_usage=not args.no_usage, add_scores=args.path_scores,
+                  scan=scan)
     print("\ndone. Every write above is idempotent — rerun it any time.")
 
 
