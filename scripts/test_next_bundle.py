@@ -412,7 +412,7 @@ def case_table(tmp, held_path, files, path):
                "THE TABLE HOLDS THE DATA FILE."),
            "THE RUN AGAINST" in said, wrote["may_be_published"],
            conn.sql[0], {q.split()[0] for q in conn.sql[1:]}),
-          (0, True, True, False, True, "SET TRANSACTION READ ONLY",
+          (0, True, True, False, True, tt.BEGINS,
            {"SELECT"}))
     table["usage"]["idna.keep"] = 6
     code, said, _ = tt.run_command(path, files.out, table,

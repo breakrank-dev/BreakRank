@@ -482,18 +482,22 @@ def case_unlisted(chg: pd.DataFrame, rel: pd.DataFrame) -> None:
 
 
 class ScoringConn(FakeConn):
-    """FakeConn that also reads the breakage ids back, says how many scores
-    the version already holds, and records what each DELETE was for."""
+    """FakeConn that also reads the breakage ids back, of the releases it
+    is asked for, says how many scores the version already holds and how
+    many rows the table has, and records what each DELETE was for."""
 
     def __init__(self, held: int):
         super().__init__()
-        self.held, self.deleted = held, []
+        self.held, self.deleted, self.of = held, [], []
 
     def execute(self, stmt, params=None):
         sql = str(stmt)
         if "SELECT count(*) FROM prediction" in sql:
             self.sql.append(sql)
             return _Result([(self.held,)])
+        if sql == "SELECT count(*) FROM breakage":
+            self.sql.append(sql)
+            return _Result([(4321,)])
         if "DELETE FROM prediction" in sql:
             self.sql.append(sql)
             self.deleted.append(params["v"])
@@ -503,11 +507,14 @@ class ScoringConn(FakeConn):
             names = {i: n for n, i in self.pkg.items()}
             rel = {i: (r["package_id"], r["version"])
                    for i, r in enumerate(self.rel, 1)}
+            asked = params["loaded"] if "= ANY(:loaded)" in sql else rel
+            self.of = [(names[rel[i][0]], rel[i][1]) for i in asked]
             return _Result([(bid, rel[b["release_id"]][0],
                              names[rel[b["release_id"]][0]],
                              rel[b["release_id"]][1], b["symbol_path"],
                              b["kind"], b.get("sub_target", ""))
-                            for bid, b in enumerate(self.brk, 1)])
+                            for bid, b in enumerate(self.brk, 1)
+                            if b["release_id"] in asked])
         return super().execute(stmt, params)
 
 
@@ -550,6 +557,23 @@ def case_scores(chg: pd.DataFrame, rel: pd.DataFrame) -> None:
                and dele < ins), (None, ["lambdarank-test"], True))
         check("and the load says how many it replaced",
               "replacing 12 from earlier loads" in out, True)
+        with_rows = [("alpha", "1.1.0"), ("alpha", "1.3.0"),
+                     ("beta", "2.1.0"), ("beta", "2.2.0"), ("gamma", "0.2")]
+        check("the ids come back of the five releases with rows in this "
+              "load and of no other, and how many rows the table has is "
+              "asked as a number",
+              (sorted(conn.of), "9 sent, 4,321 in table" in out),
+              (with_rows, True))
+        extra = {("alpha", "1.2.0", "alpha.x", "OBJECT_REMOVED", ""): 0.5,
+                 ("nobody", "0.0", "x", "OBJECT_REMOVED", ""): 0.5}
+        conn, out, code, _ = load(0, {**scores, **extra})
+        check("without scores too: a load says when two changes had one "
+              "key, and needs the ids for that",
+              sorted(load(0, None)[0].of), with_rows)
+        check("and of a release that this load only has a score for; a "
+              "release the table does not have is not asked for",
+              (sorted(conn.of), code),
+              (sorted([*with_rows, ("alpha", "1.2.0")]), None))
         conn, out, code, (dele, ins) = load(19, scores)
         check("under half the scores the version holds: refused, before "
               "any delete or write",
