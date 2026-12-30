@@ -16020,3 +16020,20 @@ because the test's table had one row for each release. A release with
 six rows was added, in another order than the file's and with a long
 value and two export paths, and three smaller cases. Now all are
 noticed.
+
+### 49.5 The checks on the first machine (30 Dec)
+
+The five test scripts were run once each on the first machine on
+30 Dec, in the foreground, from the repository root, at ebc861e, the
+second commit of this branch, each with `PYTHONDONTWRITEBYTECODE=1
+.venv/bin/python -B` and the script's name. The last ended at 23:28 IST
+by that machine's clock.
+
+- scripts/test_check_table.py: 60 checks of 60 in 3.1 seconds.
+- scripts/test_db_loader.py: 142 checks of 142 in 1.9 seconds.
+- scripts/test_check_run.py: 59 checks of 59 in 11.1 seconds.
+- scripts/test_next_bundle.py: 51 checks of 51 in 3.7 seconds.
+- scripts/test_ingest_fields.py: 65 checks of 65 in 1.4 seconds.
+
+macOS 27.3.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
+database was used, and no ingest was run on that machine.
