@@ -15,7 +15,9 @@ Writes usage_pairs.csv    one row per (scanning package, symbol it uses)
                           it was not read. It is the resume file too
        usage.json         when the scan was made, from which list of packages,
                           for which rows, which module names were followed,
-                          and whether it is finished. The loader reads it.
+                          whether it is finished, and the sha256 of usage.csv.
+                          The loader reads it, and refuses a usage.csv that is
+                          not the one named there.
 
 all of them in one folder, data/ or the one --out names: the folder of
 the run whose rows the counts are for. They belong to that run, and every
@@ -53,6 +55,7 @@ Design notes, learned the hard way on Day 2:
 """
 
 import argparse
+import collections
 import concurrent.futures as cf
 import csv
 import datetime as dt
@@ -179,15 +182,38 @@ def _alarm(_sig, _frame):
 # A compiled module's file: `_speedups` of _speedups.cpython-312-....so
 _COMPILED = re.compile(r"([^/.]+)(?:\.[^/]+)?\.(?:so|pyd)$")
 # What an __init__.py says when other packages put their modules beside
-# its own (databricks, dbt, backports). Such a file is short.
+# its own (databricks, dbt, dbt/include, backports). Such a file is short.
 _SHARED = re.compile(rb"\b(?:declare_namespace|extend_path)\s*\(")
 _SHORT = 4096
 
 
-def own_modules(r: dict, path: pathlib.Path, name: str) -> set[str]:
+def _folder(place: str) -> str:
+    """The dotted name of the folder a file lies in."""
+    return ".".join(place.split("/")[:-1])
+
+
+def _is_shared(text: bytes) -> bool:
+    return len(text) <= _SHORT and _SHARED.search(text) is not None
+
+
+def _text_of(inside: str, place: str, wheel, unpacked: dict) -> bytes:
+    """The text of one __init__.py of a wheel. The wheel is on PyPI's
+    server, and a big package has hundreds of these. The archive is
+    here already, so it is asked first: a file with that place at the end
+    of its path, and of that size, is the same file."""
+    size = wheel.getinfo(inside).file_size
+    for path in unpacked.get(size, ()):
+        if path.as_posix().endswith("/" + place):
+            return path.read_bytes()
+    return wheel.read(inside)
+
+
+def own_modules(r: dict, path: pathlib.Path, name: str,
+                dest: pathlib.Path) -> tuple[set[str], set[str]]:
     """
     The modules the release `r` of `name` brings, by dotted name: a use of
-    a name in one of them is a package using itself.
+    a name in one of them is a package using itself. And the folders that
+    it shares with other packages, which are not its own (is_own).
 
     ASKED OF THE FILES PIP INSTALLS, ONE BY ONE. Two things go wrong when
     it is asked of the folders of the source archive, as it was until 30
@@ -201,33 +227,38 @@ def own_modules(r: dict, path: pathlib.Path, name: str) -> set[str]:
       google-cloud-storage is a user of `google.api_core`, and with
       `google` taken for its own that was not counted.
 
-    A release without a wheel is asked by its archive, `path`.
+    A FOLDER CAN BE SHARED AT ANY DEPTH, and its __init__.py says so:
+    `dbt` and, below it, `dbt.include`. Until 31 Dec only the top one was
+    asked, so dbt-core was no user of dbt-adapters' names there (§48).
+
+    A release without a wheel is asked by its archive, `path`. `dest` is
+    the folder the archive was unpacked into.
     """
     if r.get("wheel"):
+        unpacked = collections.defaultdict(list)
+        for f in dest.rglob("__init__.py"):
+            unpacked[f.stat().st_size].append(f)
         with open_wheel(r["wheel"]) as wheel:
             names = wheel.namelist()
             own = modules_at(installed_files(
                 [_COMPILED.sub(r"\1.py", n) for n in names]))
-            files = installed_files(names)
-            for place, inside in files.items():
-                if (place.endswith("/__init__.py") and place.count("/") == 1
-                        and wheel.getinfo(inside).file_size <= _SHORT
-                        and _SHARED.search(wheel.read(inside))):
-                    own.discard(place.split("/")[0])
-        return own
+            shared = {_folder(place)
+                      for place, inside in installed_files(names).items()
+                      if place.endswith("/__init__.py")
+                      and 0 < wheel.getinfo(inside).file_size <= _SHORT
+                      and _is_shared(_text_of(inside, place, wheel,
+                                              unpacked))}
+        return own - shared, shared
     root, modules = resolve_layout(path, name)
     places = [f.relative_to(root).as_posix()
               for m in modules for f in [root / f"{m}.py", root / f"{m}.pyi",
                                          *(root / m).rglob("*.py"),
                                          *(root / m).rglob("*.pyi")]
               if f.is_file()]
-    own = modules_at(places)
-    for m in modules:
-        init = root / m / "__init__.py"
-        if (init.is_file() and init.stat().st_size <= _SHORT
-                and _SHARED.search(init.read_bytes())):
-            own.discard(m)
-    return own
+    shared = {_folder(place) for place in places
+              if place.endswith("/__init__.py")
+              and _is_shared((root / place).read_bytes())}
+    return modules_at(places) - shared, shared
 
 
 def scan_one(name: str, tracked: set[str], timeout_s: int,
@@ -249,10 +280,10 @@ def scan_one(name: str, tracked: set[str], timeout_s: int,
             path = download_and_extract(releases[-1]["url"], dest)
             if path is None:
                 raise NothingToScan("could not work out the sdist layout")
-            own = own_modules(releases[-1], path, name)
+            own, shared = own_modules(releases[-1], path, name, dest)
             return releases[-1]["version"], [
                 s for s in sorted(scan_package(path, tracked))
-                if not is_own(s, own)]
+                if not is_own(s, own, shared)]
         except Exception as e:
             # Flatten before crossing the process boundary. See ScanError.
             raise ScanError(
@@ -412,7 +443,7 @@ def main() -> None:
             "changes_sha256": hashlib.sha256(
                 files.changes.read_bytes()).hexdigest(),
             "held_sha256": held, "followed": sorted(tracked),
-            "begun_at": _now(), "finished_at": None}
+            "begun_at": _now(), "finished_at": None, "usage_sha256": None}
     came: dict[str, dict] = {}
     if files.packages.exists():
         try:
@@ -450,7 +481,10 @@ def main() -> None:
           for r in (READ, NOTHING, LOST)}
     finished = len(of[LOST]) <= MAX_LOST * len(asked)
     info.update(scanned=len(of[READ]), nothing_to_read=len(of[NOTHING]),
-                not_had=of[LOST], finished_at=_now() if finished else None)
+                not_had=of[LOST], finished_at=_now() if finished else None,
+                usage_sha256=(hashlib.sha256(
+                    files.usage.read_bytes()).hexdigest()
+                    if files.usage.exists() else None))
     files.info.write_text(json.dumps(info, indent=1) + "\n",
                           encoding="utf-8")
     print(f"\n{len(of[READ]):,} of {len(asked):,} packages read; "

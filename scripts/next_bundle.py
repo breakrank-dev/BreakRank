@@ -97,7 +97,12 @@ def counts_of(files: RunFiles, rest: dict) -> tuple[dict, dict]:
         if scan.get("changes_sha256") != hashlib.sha256(rows).hexdigest():
             sys.exit(f"{said}: the usage scan was made for other rows than "
                      "the run's.")
-        usage = pd.read_csv(files.out / "usage.csv", dtype={"symbol": str},
+        counts = files.out / "usage.csv"
+        if not counts.exists() or scan.get("usage_sha256") != (
+                hashlib.sha256(counts.read_bytes()).hexdigest()):
+            sys.exit(f"{counts} is not the file the usage scan wrote, by the "
+                     f"sha256 in {said}.")
+        usage = pd.read_csv(counts, dtype={"symbol": str},
                             keep_default_na=False)
         return bb.counts_in(usage), {
             "usage_scanned_at": scan["finished_at"],

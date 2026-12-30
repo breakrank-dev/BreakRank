@@ -14,6 +14,7 @@ import logging
 import pathlib
 import re
 import sys
+import textwrap
 import typing
 import warnings
 
@@ -1255,8 +1256,10 @@ def moved_to_of(b, old_names: dict, new_names: dict) -> str:
     removed re-export, whose object is still declared where it was;
     anything under the package's tests.
 
-    This is a guess from names, so the loader keeps it out of the table
-    until a sample has been read by hand (ml/db.py, LOAD_MOVED_TO).
+    This is a guess from names, and a name can come back for another
+    thing. So same_definition() is asked as well, and only a place it
+    says yes to can ever be sent. The loader keeps them all out until
+    that rule has been checked by hand (ml/db.py, LOAD_MOVED_TO).
     """
     if b.kind.name != "OBJECT_REMOVED":
         return ""
@@ -1273,6 +1276,50 @@ def moved_to_of(b, old_names: dict, new_names: dict) -> str:
     if is_private_symbol(now[0]):
         return ""
     return now[0]
+
+
+def definition_text(obj) -> str:
+    """The lines an object is declared with, as one text: of a function
+    or a class from its first decorator to its last line, of a module
+    the whole file. Spaces at the end of a line are taken off, and the
+    indentation that all the lines share.
+
+    "" where griffe has no lines for it, and for an empty file.
+    """
+    try:
+        lines = [line.rstrip() for line in obj.lines]
+    except Exception:
+        return ""
+    return textwrap.dedent("\n".join(lines)).strip("\n")
+
+
+def same_definition(old, new_col, path: str) -> bool:
+    """Is what the new version has at `path` declared word for word as
+    `old` was, in more than one line of code?
+
+    For moved_to: it holds a name that is gone against the one place
+    that name has now. A name alone does not say that the thing is the
+    same. litellm 1.112.0 has a module `tracing` in another folder than
+    1.111.1 had, and it is another module (NOTES §48).
+
+    More than one line, because `T = TypeVar("T")` can stand in two
+    modules by chance. Empty lines and lines that are only a comment do
+    not count: a file with nothing but a licence in it is the same in
+    every folder.
+
+    A definition that was changed on its way gives False, though it did
+    move: nothing is said of it then. That is the price of never sending
+    a reader to the wrong place. So does a place that cannot be read: a
+    hint is not worth losing the pair for.
+    """
+    try:
+        new = new_col[path]
+    except Exception:
+        return False
+    text = definition_text(old)
+    code = [line for line in text.split("\n")
+            if line.strip() and not line.lstrip().startswith("#")]
+    return len(code) > 1 and text == definition_text(new)
 
 
 def defining_path(obj) -> str | None:
@@ -1523,12 +1570,14 @@ def diff_collections(package_name: str, old_col, new_col,
         seen.add(fingerprint)
 
         position = positions_of(b)
-        moved_to = ""
+        moved_to, same_text = "", ""
         if b.kind.name == "OBJECT_REMOVED":
             if declared is None:
                 declared = (importable_names(old_col, modules),
                             importable_names(new_col, modules))
             moved_to = moved_to_of(b, *declared)
+            if moved_to:
+                same_text = same_definition(b.obj, new_col, moved_to)
         if (signatures is not None and b.kind.name.startswith("PARAMETER_")
                 and symbol not in with_lists):
             pair = signature_pair(b, old_col)
@@ -1618,6 +1667,10 @@ def diff_collections(package_name: str, old_col, new_col,
                 # guess from names, empty unless there was one of the name
                 # and there is one, somewhere else.
                 "moved_to": moved_to,
+                # Is it declared there word for word as it was, in more
+                # than one line (same_definition)? True or False beside a
+                # moved_to, empty without one.
+                "moved_to_same_text": same_text,
             }
         )
 
