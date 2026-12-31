@@ -51,17 +51,49 @@ jobs:
       - name: Run tests
         run: python -m pytest
 
+      # AFTER pytest, so that pytest runs in the environment it always ran
+      # in. requirements-dev.txt is api/requirements.txt plus pytest and
+      # httpx; scripts/test_check_table.py needs pandas, and through
+      # check_table.py -> ml/db.py -> ml/model/ship.py and
+      # ml/ingest/run_ingest.py -> ml/ingest/api_extract.py it needs griffe,
+      # numpy, scikit-learn and lightgbm as well. Only sqlalchemy and psycopg
+      # are there already.
+      - name: Install the pipeline's requirements
+        run: python -m pip install -r requirements.txt
+
+      # The SQL of scripts/check_table.py (NOTES §49.4). Its own tables are a
+      # stand-in that cannot test SQL, so the script puts all of them into a
+      # real PostgreSQL as temporary tables and reads them back there. This
+      # job's throwaway Postgres is the only one in the repository, and the
+      # script refuses any host but this machine's.
+      - name: The SQL of check_table.py, on this job's Postgres
+        env:
+          CHECK_TABLE_TEST_DATABASE: ${{ env.DATABASE_URL }}
+        run: |
+          set -o pipefail
+          # Without the variable the script says so and leaves that case out,
+          # exit code 0 and all: a green step that tested no SQL at all. So
+          # the words it says then are a failure here.
+          python -B scripts/test_check_table.py 2>&1 | tee "$RUNNER_TEMP/ct.log"
+          if grep -qF "not run: CHECK_TABLE_TEST_DATABASE" "$RUNNER_TEMP/ct.log"; then
+            echo "CHECK_TABLE_TEST_DATABASE did not reach the script, so the"
+            echo "SQL was not tested. That is what this step is for."
+            exit 1
+          fi
+        shell: bash
+
   # The pipeline's own test scripts. They are not pytest files — pytest.ini
   # has testpaths = tests, so `python -m pytest` never collects them — and
   # they are run one at a time, as the other machine runs them.
   #
-  # NO DATABASE AND NO SECRET. These eight build their own small datasets in
+  # NO DATABASE AND NO SECRET. These nine build their own small datasets in
   # temp folders, stand in for PyPI and for the pool of processes, and ask
   # nothing of the network (NOTES §46.8). So this job has no services, no
   # DATABASE_URL and no environment: the catch-up run and both of its checks
   # are covered without anything to reach a real table with.
   #
-  # The eight are the catch-up run, its two checks, the scan and the loader.
+  # The nine are the catch-up run, its two checks, the scan, the loader and
+  # the next data file (scripts/next_bundle.py, NOTES §47).
   # The repository's other test scripts are left out for now: test_eval_run.py
   # has a failing check about the interpreter it runs on, on main as on any
   # branch, and test_ship.py and test_stories.py fit LightGBM and need a
@@ -92,7 +124,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           # Every script runs, whichever fails: one red script must not hide
-          # the state of the other seven. The names that failed are printed
+          # the state of the other eight. The names that failed are printed
           # together at the end, and the job fails on them.
           scripts="
             scripts/test_ingest_fields.py
@@ -103,6 +135,7 @@ jobs:
             scripts/test_check_table.py
             scripts/test_db_loader.py
             scripts/test_usage_scan.py
+            scripts/test_next_bundle.py
           "
           failed=""
           for s in $scripts; do
@@ -120,5 +153,5 @@ jobs:
             echo "failed:$failed"
             exit 1
           fi
-          echo "all eight passed"
+          echo "all nine passed"
         shell: bash
