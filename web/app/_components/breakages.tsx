@@ -165,7 +165,7 @@ export function HonestFooter() {
         <span className="font-medium text-muted">How is this ordered?</span> BreakRank lists a
         release&apos;s changes by how short their public import path is, shortest first. On
         releases published before 28 July 2026 that rule beats a popularity baseline at every
-        evaluation date, by 2.5x to 4.8x; a learned ranker did not beat the rule, so the rule
+        evaluation date, by 2.4x to 4.2x; a learned ranker did not beat the rule, so the rule
         ships.
       </p>
 
