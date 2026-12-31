@@ -65,6 +65,10 @@ What is expected:
                private path, which nobody is to be sent to, exported or
                not), or of stay (a re-export; the object did not move).
                No row of another kind has one.
+  the same     (NOTES §48) beside each of the three: is it declared
+  text         there word for word as it was, in more than one line?
+               gone and legacy are, LIMIT is one line. A package of its
+               own, kin, has thirteen more: see case_same_text.
   the lists    one per function that has a PARAMETER_* row, nine in the
                first pair, however many of its parameters changed, each
                the whole signature before and after: name, kind (griffe's
@@ -84,10 +88,11 @@ What is expected:
                among them; the two kinds of a parameter that changed
                kind, out of griffe's message; export_paths as a list;
                moved_to not at all while LOAD_MOVED_TO is False, and
-               where the file has one when it is True. Each release's
-               version_from: from changes.csv where it has rows, from
-               releases.csv where it is clean, none where it was not
-               compared. The lists to send: the ten, each a JSON list.
+               only where the text there is the same when it is True.
+               Each release's version_from: from changes.csv where it
+               has rows, from releases.csv where it is clean, none
+               where it was not compared. The lists to send: the ten,
+               each a JSON list.
   the guards   each one alone, on stand-in objects: a position is read
                only off PARAMETER_MOVED and only from griffe's words; a
                move is said only of a removal; a parameter without a
@@ -95,8 +100,9 @@ What is expected:
                pair whose old function cannot be found gives none; in
                the loader, positions only on PARAMETER_MOVED, kinds only
                on PARAMETER_CHANGED_KIND and only griffe's five, a
-               moved_to only on OBJECT_REMOVED, and a file from before
-               these columns gives none of the keys and no error.
+               moved_to only on OBJECT_REMOVED and only beside a True,
+               and a file from before these columns gives none of the
+               keys and no error.
   a long       (NOTES §44) a chain of six versions of a package with a
   chain        dataclass: while it is compared, the two versions of the
                pair in hand are in memory and no earlier one, at every
@@ -404,6 +410,15 @@ MOVED_TO = {
     "pkg.core.shown": "",
     "pkg.stay": "",
 }
+# moved_to_same_text of the same rows. LIMIT = 10 is one line, which can
+# stand in two modules by chance; gone, and the module legacy, are two
+# lines and the same. Nothing where no place is named.
+SAME_TEXT = {**{symbol: "" for symbol in MOVED_TO},
+             "pkg.core.LIMIT": False, "pkg.core.gone": True,
+             "pkg.legacy": True}
+# So the loader sends two of the three.
+SENT_TO = {symbol: MOVED_TO[symbol] if same is True else None
+           for symbol, same in SAME_TEXT.items()}
 
 POS, KW, VAR_POS, VAR_KW, POS_ONLY = (
     "positional or keyword", "keyword-only", "variadic positional",
@@ -491,9 +506,14 @@ def case_moved(rows, last):
           "private module (one of them exported) and a re-export are not",
           {r["symbol"]: r["moved_to"] for r in rows if r["kind"] == GONE},
           MOVED_TO)
+    check("beside each place, whether the text there is the same and "
+          "more than one line: yes for the function and the module, no "
+          "for the constant, and nothing where no place is named",
+          {r["symbol"]: r["moved_to_same_text"] for r in rows
+           if r["kind"] == GONE}, SAME_TEXT)
     check("no row of another kind says where anything went",
-          sorted({r["moved_to"] for r in rows + last if r["kind"] != GONE}),
-          [""])
+          sorted({(r["moved_to"], r["moved_to_same_text"])
+                  for r in rows + last if r["kind"] != GONE}), [("", "")])
 
 
 def case_lists(lists, pairs):
@@ -573,25 +593,28 @@ def case_runner(tmp):
            for g in sigs},
           {**{("2.0", s): want for s, want in LISTS.items()},
            ("4.0", "pkg.core.helper"): LIST_LAST_PAIR["pkg.core.helper"]})
-    check("its rows carry the three new columns with the values above",
+    check("its rows carry the four new columns with the values above",
           ({key: (r["old_position"], r["new_position"])
             for key, r in by_key([r for r in rows
                                   if r["version_to"] == "2.0"]).items()
             if r["kind"] == MOVED},
-           {r["symbol"]: r["moved_to"] for r in rows if r["kind"] == GONE}),
-          (POSITIONS, MOVED_TO))
+           {r["symbol"]: r["moved_to"] for r in rows if r["kind"] == GONE},
+           {r["symbol"]: r["moved_to_same_text"] for r in rows
+            if r["kind"] == GONE}),
+          (POSITIONS, MOVED_TO, SAME_TEXT))
 
     out = tmp / "files"
     ri.append_rows(out / "changes.csv", rows, ri.CHANGE_COLS)
     ri.append_rows(out / "releases.csv", rels, ri.RELEASE_COLS)
     ri.append_rows(out / "signatures.csv", sigs, ri.SIGNATURE_COLS)
-    check("the files it writes have the pipeline's headers: three columns "
+    check("the files it writes have the pipeline's headers: four columns "
           "more in changes.csv, one more in releases.csv, six in "
           "signatures.csv",
           [(out / name).read_text().splitlines()[0].split(",")[-n:]
-           for name, n in (("changes.csv", 3), ("releases.csv", 1),
+           for name, n in (("changes.csv", 4), ("releases.csv", 1),
                            ("signatures.csv", 6))],
-          [["old_position", "new_position", "moved_to"], ["version_from"],
+          [["old_position", "new_position", "moved_to",
+            "moved_to_same_text"], ["version_from"],
            ["package", "version_from", "version_to", "symbol",
             "old_parameters", "new_parameters"]])
     return out
@@ -649,14 +672,14 @@ def case_loader(out):
           (False, []))
     db.LOAD_MOVED_TO = True
     try:
-        switched = {r.symbol: db.detail_of(r).get("moved_to")
+        switched = {(r.symbol, r.kind): db.detail_of(r).get("moved_to")
                     for r in first.itertuples(index=False)
-                    if r.kind == GONE}
+                    if r.kind == GONE or "moved_to" in db.detail_of(r)}
     finally:
         db.LOAD_MOVED_TO = False
-    check("with the switch on, the three the file names, and no key where "
-          "it names none",
-          switched, {s: (to or None) for s, to in MOVED_TO.items()})
+    check("with the switch on, the two of the three places in the file "
+          "whose text is the same, and no key on any other row",
+          switched, {(s, GONE): to for s, to in SENT_TO.items()})
     check("the new keys of every row, and nothing else new",
           {key: new_keys(d) for key, d in detail.items() if new_keys(d)},
           {**{key: {"old_position": a, "new_position": b}
@@ -878,19 +901,25 @@ def case_guards():
           [new_keys(db.detail_of(row_of(kind=KIND, explanation=message))),
            new_keys(db.detail_of(row_of(kind=MOVED, explanation=message)))],
           [{"old_kind": POS, "new_kind": KW}, {}])
+    same = {"moved_to": "pkg.x.f", "moved_to_same_text": "True"}
     db.LOAD_MOVED_TO = True
     try:
-        got = [new_keys(db.detail_of(row_of(kind=GONE, moved_to="pkg.x.f"))),
-               new_keys(db.detail_of(row_of(kind=MOVED, moved_to="pkg.x.f",
-                                            old_position="1",
-                                            new_position="2"))),
-               new_keys(db.detail_of(row_of(kind=GONE, moved_to="")))]
+        got = [new_keys(db.detail_of(row_of(**cells))) for cells in (
+            {"kind": GONE, **same},
+            {"kind": MOVED, **same, "old_position": "1",
+             "new_position": "2"},
+            {"kind": GONE, **same, "moved_to": ""},
+            {"kind": GONE, **same, "moved_to_same_text": "False"},
+            {"kind": GONE, **same, "moved_to_same_text": ""},
+            {"kind": GONE, "moved_to": "pkg.x.f"})]
     finally:
         db.LOAD_MOVED_TO = False
-    check("with the switch on, moved_to only on OBJECT_REMOVED and only "
-          "when the file names a place",
+    check("with the switch on, moved_to only on OBJECT_REMOVED, only when "
+          "the file names a place, and only beside a True: not beside a "
+          "False or an empty cell, and not from a file that lacks the "
+          "column",
           got, [{"moved_to": "pkg.x.f"},
-                {"old_position": 1, "new_position": 2}, {}])
+                {"old_position": 1, "new_position": 2}, {}, {}, {}, {}])
     check("export_paths: a list of the paths, none for an empty cell",
           [new_keys(db.detail_of(row_of(kind=GONE,
                                         export_paths="pkg.f;pkg.api.f"))),
@@ -1056,6 +1085,120 @@ def case_order(tmp):
           rows, {"by name": [[]], "backwards": [[]]})
 
 
+# The package kin: thirteen names that are gone from one place and are in
+# one other, each in another way. Of all thirteen the place is named; the
+# text there is the same, in more than one line, for the five marked *.
+#
+#   kept      *  a function; spaces at the ends of its lines came with it
+#   wrapped   *  a function with its decorator
+#   shifted   *  a function that stands in a try: at the new place, so it
+#                is indented there
+#   TABLE     *  a constant over four lines
+#   tool      *  a module
+#   edited       a function whose last line changed
+#   bare         a function that lost its decorator
+#   Renewed      a class; another class has the name now
+#   short        a function of one line, the same
+#   ONE          a constant of one line, the same
+#   note         a module in which one import line changed
+#   licence      a module of three comment lines and nothing else
+#   space        a folder whose __init__.py is empty: no text to compare
+KEPT = 'def kept(a, b=1):\n    """Add them."""\n    return a + b\n'
+WRAPPED = "@cache\ndef wrapped(n):\n    return n\n"
+TABLE = 'TABLE = {\n    "a": 1,\n    "b": 2,\n}\n'
+TOOL = "import abc\n\n\nclass Tool(abc.ABC):\n    size = 1\n"
+LICENCE = "# Copyright the kin authors.\n#\n# Do what you like with it.\n"
+KIN_1 = {
+    "__init__.py": "",
+    "old.py": "from functools import cache\n\n\n" + "\n\n".join([
+        KEPT, WRAPPED, "def shifted(x):\n    return x\n", TABLE,
+        "def edited(a):\n    return a\n",
+        "@cache\ndef bare(x):\n    return x\n",
+        "class Renewed:\n    size = 1\n",
+        "def short(): return 1\n", "ONE = 10\n"]),
+    "tool.py": TOOL,
+    "note.py": "from kin.old import kept\n\nresult = kept(1)\n",
+    "licence.py": LICENCE,
+    "space/__init__.py": "",
+    "space/inner.py": "def f():\n    return 1\n",
+}
+KIN_2 = {
+    "__init__.py": "",
+    "old.py": '"""What was here is in new.py."""\n',
+    "new.py": "from functools import cache\n\n\n" + "\n\n".join([
+        KEPT.replace("\n", "  \n"), WRAPPED,
+        "try:\n    def shifted(x):\n        return x\nfinally:\n    pass\n",
+        TABLE, "def edited(a):\n    return a + 0\n",
+        "def bare(x):\n    return x\n",
+        "class Renewed:\n    colour = 1\n",
+        "def short(): return 1\n", "ONE = 10\n"]),
+    "sub/__init__.py": "",
+    "sub/tool.py": TOOL,
+    "sub/note.py": "from kin.new import kept\n\nresult = kept(1)\n",
+    "sub/licence.py": LICENCE,
+    "sub/space/__init__.py": "",
+    "sub/space/inner.py": "def f():\n    return 1\n",
+}
+KIN_SAME = {"kin.old.kept": ("kin.new.kept", True),
+            "kin.old.wrapped": ("kin.new.wrapped", True),
+            "kin.old.shifted": ("kin.new.shifted", True),
+            "kin.old.TABLE": ("kin.new.TABLE", True),
+            "kin.tool": ("kin.sub.tool", True),
+            "kin.old.edited": ("kin.new.edited", False),
+            "kin.old.bare": ("kin.new.bare", False),
+            "kin.old.Renewed": ("kin.new.Renewed", False),
+            "kin.old.short": ("kin.new.short", False),
+            "kin.old.ONE": ("kin.new.ONE", False),
+            "kin.note": ("kin.sub.note", False),
+            "kin.licence": ("kin.sub.licence", False),
+            "kin.space": ("kin.sub.space", False)}
+
+
+def case_same_text(tmp):
+    print("\n10. IS IT THE SAME THING AT THE NEW PLACE (NOTES §48)")
+    chain = []
+    for label, files in (("1.0", KIN_1), ("2.0", KIN_2)):
+        root = tmp / "kin" / label
+        for name, body in files.items():
+            path = root / "kin" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+        chain.append((label, root))
+    [(_vf, _vt, rows)] = ax.diff_series("kin", chain)
+    if isinstance(rows, Exception):
+        raise rows
+    check("thirteen names are gone, one place is named for each, and for "
+          "five of them the text there is the same: with the decorator, "
+          "whatever the indentation and the spaces at the ends of lines; "
+          "not when a line changed or the decorator went, not for one "
+          "line, not for a file of comments, not for an empty one",
+          {r["symbol"]: (r["moved_to"], r["moved_to_same_text"])
+           for r in rows}, KIN_SAME)
+
+    def text(*lines):
+        return types.SimpleNamespace(lines=list(lines))
+
+    def same(old, new):
+        return ax.same_definition(old, {"kin.new.f": new}, "kin.new.f")
+
+    two = text("def f():", "    return 1")
+    check("the comparison alone: two lines that are the same; one line; "
+          "one line under a comment and an empty line; one line with a "
+          "comment inside; two that differ in the last; an empty line "
+          "before or after is no difference; nothing to read on one side, "
+          "on both, or an error; and a place that is not there",
+          [same(two, text("def f():", "    return 1")),
+           same(text("X = 1"), text("X = 1")),
+           same(text("# kin", "", "X = 1"), text("# kin", "", "X = 1")),
+           same(text("X = (  ", "  # one"), text("X = (  ", "  # one")),
+           same(two, text("def f():", "    return 2")),
+           same(two, text("", "def f():", "    return 1", "")),
+           same(two, text()), same(text(), two), same(text(), text()),
+           same(two, object()), ax.same_definition(two, {}, "kin.new.f")],
+          [True, False, False, False, False, True, False, False, False,
+           False, False])
+
+
 def main() -> None:
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="breakrank-fields-"))
     try:
@@ -1080,6 +1223,7 @@ def main() -> None:
         case_guards()
         case_long_chain(tmp)
         case_order(tmp)
+        case_same_text(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

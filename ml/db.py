@@ -82,7 +82,8 @@ it is. Two more rules guard what the table holds, in every load:
 COUNTS OF A USAGE SCAN (NOTES §46, from 30 Dec 2026). Without --no-usage the
 counts in data/usage.csv are written. data/usage.json says which scan
 they are from, and the load refuses one that is not finished or was made
-for another changes.csv (load_scan). A name that has a count in the table
+for another changes.csv, and a usage.csv that is not the file the scan
+wrote (load_scan, NOTES §48). A name that has a count in the table
 from an earlier scan, and that this scan did not find, is set to 0, so
 that no count of another scan stands beside its own. Nothing is deleted
 for that.
@@ -146,15 +147,22 @@ CHANGES, PACKAGES, USAGE = (DATA / "changes.csv", DATA / "packages.csv",
                             DATA / "usage.csv")
 RELEASES = DATA / "releases.csv"
 SIGNATURES = DATA / "signatures.csv"
-# What the usage scan says of itself (ml/ingest/run_usage.py).
+# What the usage scan says of itself (ml/ingest/run_usage.py), and what a
+# run says of itself: a folder that has the second is from Dec 2026 or
+# later, and then counts have the first beside them.
 SCAN = DATA / "usage.json"
+RUN = DATA / "run.json"
 
 # moved_to IS NOT LOADED YET. It says where a removed object seems to
 # have gone, and it is a guess from names (api_extract.moved_to_of). The
 # API puts it into the sentence the site shows as soon as it is in
-# `detail`. So it stays in changes.csv until a sample of it has been
-# read by hand against a pass mark written first, and both sides have
-# agreed (NOTES §43.3). That decision is this line, changed in a pull
+# `detail`. The guess alone missed its mark when it was checked by hand
+# (NOTES §48.1), so the rule is narrower now: a place is sent only when
+# the object is declared there word for word as it was, in more than one
+# line, which is a True in the file's moved_to_same_text. A file from
+# before that column says it of none. The narrower rule has to pass a
+# check of its own first, on terms written down before anyone read for
+# it (NOTES §48.3). That decision is this line, changed in a pull
 # request of its own.
 LOAD_MOVED_TO = False
 
@@ -348,8 +356,18 @@ def load_scan() -> dict | None:
     Stops when the scan is not finished, or was made for other rows than
     today's: the scan follows the module names of the rows it is given,
     so for a name that is new since there would be no count, and a count
-    that is not there reads as "nobody imports it" (NOTES §45.8, §46)."""
+    that is not there reads as "nobody imports it" (NOTES §45.8, §46).
+
+    Stops too when usage.csv is not the file the scan wrote, by its
+    sha256, and when a run's folder has counts and no usage.json: a file
+    that was cut off on its way has fewer names, and every name it lacks
+    would be set to 0 (NOTES §48)."""
     if not SCAN.exists():
+        if RUN.exists():
+            sys.exit(f"{SCAN} is not there, and {USAGE} belongs to a run "
+                     f"({RUN}): without it nobody can say whether the counts "
+                     "are whole. Fetch the run's files again, or load with "
+                     "--no-usage.")
         return None
     scan = json.loads(SCAN.read_text(encoding="utf-8"))
     if not scan.get("finished_at"):
@@ -361,6 +379,14 @@ def load_scan() -> dict | None:
         sys.exit(f"{SCAN}: the usage scan was made for another changes.csv "
                  f"(sha256 {str(scan.get('changes_sha256'))[:12]}, now "
                  f"{digest[:12]}). Make it again, or load with --no-usage.")
+    digest = hashlib.sha256(USAGE.read_bytes() if USAGE.exists()
+                            else b"").hexdigest()
+    if scan.get("usage_sha256") != digest:
+        sys.exit(f"{USAGE}: this is not the file the usage scan wrote "
+                 f"(sha256 {digest[:12]}, {SCAN} says "
+                 f"{str(scan.get('usage_sha256'))[:12]}). It was cut off or "
+                 "changed since. Fetch the run's files again, or load with "
+                 "--no-usage.")
     return scan
 
 
@@ -961,8 +987,10 @@ def detail_of(row) -> dict:
         kinds = kind_change(d["griffe_message"])
         if kinds:
             d["old_kind"], d["new_kind"] = kinds
-    # moved_to: only once LOAD_MOVED_TO says so (see there).
-    if LOAD_MOVED_TO and str(row.kind) == "OBJECT_REMOVED":
+    # moved_to: only once LOAD_MOVED_TO says so (see there), and only
+    # with a True in moved_to_same_text beside it.
+    if (LOAD_MOVED_TO and str(row.kind) == "OBJECT_REMOVED"
+            and _flag(row, "moved_to_same_text")):
         d["moved_to"] = _text(row, "moved_to")
     # ONLY WHEN TRUE, and that is the whole design. `detail` is already a
     # JSON column, so this adds no column and needs no migration — but a
@@ -1443,17 +1471,24 @@ def write_all(conn, changes, usage, packages, caps, score_map,
             SET {refresh}
     """, rows)
 
+    # Only of the releases this load has rows or scores for. Until 30 Dec
+    # every row of the table came back, 9 MB on a night that adds 160
+    # (NOTES §49).
     sub_sel = "sub_target" if has_sub else "''"
+    loaded = {r["release_id"] for r in rows} | {
+        rel_id[k[:2]] for k in score_map or {} if k[:2] in rel_id}
     found = conn.execute(text(f"""
         SELECT b.id, r.package_id, p.name, r.version, b.symbol_path, b.kind,
                {sub_sel}
         FROM breakage b
         JOIN release r ON r.id = b.release_id
         JOIN package p ON p.id = r.package_id
-    """)).fetchall()
+        WHERE b.release_id = ANY(:loaded)
+    """), {"loaded": sorted(loaded)}).fetchall()
     br_id = {(name, ver, sym, kind, sub or ""): bid
              for bid, _, name, ver, sym, kind, sub in found}
-    print(f"  breakage      {len(rows):>7,} sent, {len(br_id):,} in table")
+    in_table = conn.execute(text("SELECT count(*) FROM breakage")).scalar()
+    print(f"  breakage      {len(rows):>7,} sent, {in_table or 0:,} in table")
     if len(br_id) < len(set(keys)):
         print(f"  ** {len(set(keys)) - len(br_id):,} distinct changes did not "
               "survive the uniqueness key.\n  ** That is the sub_target "
@@ -1825,15 +1860,21 @@ def dry_run(changes, usage, packages, releases=None,
         d = json.loads(r["detail"])
         for k in keys_new:
             keys_new[k] += k in d
-    moved = int((kept["kind"].eq("OBJECT_REMOVED")
-                 & kept["moved_to"].fillna("").astype(str).ne("")).sum()
-                ) if "moved_to" in kept.columns else 0
+    placed = (kept[kept["kind"].eq("OBJECT_REMOVED")
+                   & kept["moved_to"].fillna("").astype(str).ne("")]
+              if "moved_to" in kept.columns else kept[:0])
+    moved = len(placed)
+    same_text = sum(_flag(r, "moved_to_same_text")
+                    for r in placed.itertuples(index=False))
     print(f"  detail keys   export_paths on {keys_new['export_paths']:,} "
           f"rows, positions on {keys_new['old_position']:,}, kinds on "
           f"{keys_new['old_kind']:,},\n{'':16}moved_to on "
           f"{keys_new['moved_to']:,}"
-          + ("" if LOAD_MOVED_TO else
-             f" ({moved:,} in the file are not loaded: LOAD_MOVED_TO is "
+          + (f"; {moved - keys_new['moved_to']:,} more in the file are "
+             "not sent: no True in\n" + " " * 16 + "moved_to_same_text "
+             "beside them (NOTES §48)" if LOAD_MOVED_TO else
+             f" ({moved:,} in the file, {same_text:,} of them with the "
+             "same text; not\n" + " " * 16 + "loaded: LOAD_MOVED_TO is "
              "False)"))
     print(f"  usage_index   {len(usage):>7,}" + (
               f"   from a scan of {scan['scanned']:,} packages for "

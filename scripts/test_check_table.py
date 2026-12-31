@@ -59,16 +59,29 @@ What is expected:
                      without the columns of NOTES §43 ends with 1 when
                      the table holds parameter lists, and with 0 when it
                      holds nothing that only newer files give.
+  what is read       (NOTES §49) one line of every release, and whole
+                     only the releases whose fingerprint is not the data
+                     file's, that a run sends, or that are taken back.
+                     Every judgement of this script is made twice, with
+                     all rows read and with what is read now, and the
+                     two answers are the same. With a PostgreSQL named
+                     in CHECK_TABLE_TEST_DATABASE every table of this
+                     script is put into it too, and read there: that
+                     tests the SQL. Without one this is left out.
 """
 
+import collections
 import contextlib
 import copy
+import hashlib
 import io
 import json
+import os
 import pathlib
 import shutil
 import sys
 import tempfile
+import urllib.parse
 
 import pandas as pd
 
@@ -81,6 +94,7 @@ import check_table as ct  # noqa: E402
 import ml.db as db  # noqa: E402
 import ml.ingest.run_ingest as ri  # noqa: E402
 import test_check_run as tc  # noqa: E402
+from fixer.bundle import short_message  # noqa: E402
 
 PASS, FAIL = "  ok  ", "  FAIL"
 failures = []
@@ -103,6 +117,46 @@ ADDED_SINCE = ("export_paths", "old_position", "new_position", "old_kind",
 def stops(result):
     return sorted((s["why"], s["package"], s["version"])
                   for s in result["stops"])
+
+
+CAPS = {"version_from": True, "sub_target": True, "inherited_by": True,
+        "signatures": True}
+# How the command begins: nothing is written, and what is read is the
+# table as it was at one moment.
+BEGINS = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+# What says how much was read, and not what was found.
+READING = ("releases_the_same_by_fingerprint", "releases_read_whole",
+           "rows_read")
+# Every table that was judged here, with what it was held to, and the
+# judgements for which the two ways of reading did not agree.
+JUDGED, apart = [], []
+
+
+def both_ways(how, table, data, send):
+    """`how` on the table with every row of it read, and on what
+    read_table reads: one line for each release, and whole only some of
+    them (NOTES §49). The answer has to be the same."""
+    whole = {**table, "same": set(),
+             "counts": collections.Counter(k[:2] for k in table["rows"])}
+    some = ct.read_table(Conn(table), CAPS, data, send)
+    a, b = how(whole), how(some)
+    JUDGED.append((table, data, send))
+    if ({k: v for k, v in a.items() if k not in READING}
+            != {k: v for k, v in b.items() if k not in READING}):
+        apart.append((stops(a), stops(b)))
+    return a
+
+
+def first(table, data, send=None):
+    return both_ways(lambda t: ct.table_against_file(t, data), table, data,
+                     send)
+
+
+def second(table, send, data, accepted, newer=()):
+    first(table, data, send)
+    return both_ways(lambda t: ct.run_against_table(t, send, data, accepted,
+                                                    newer),
+                     table, data, send)
 
 
 def september_table(tmp, data):
@@ -132,7 +186,7 @@ def september_table(tmp, data):
 
 def case_table_against_file(table, data):
     print("\n1. THE TABLE AGAINST THE DATA FILE")
-    got = ct.table_against_file(table, data)
+    got = first(table, data)
     check("the table holds each of the file's ten rows, the same, and "
           "each of its 23 releases with its status",
           (got["stops"], got["file_rows"], got["file_rows_the_same"],
@@ -156,7 +210,7 @@ def case_table_against_file(table, data):
     def changed(how, what=None):
         other = copy.deepcopy(table)
         how(other)
-        got = ct.table_against_file(other, data)
+        got = first(other, data)
         if what is not None:
             return stops(got), got[what]
         return stops(got), got["file_rows_differ"]
@@ -280,7 +334,7 @@ def case_run_against_table(tmp, table, data, held):
     print("\n2. THE RUN AGAINST THE TABLE")
     files = tc.catchup(tmp, "all", held)
     send = ct.sending(cr.read_run(files))
-    got = ct.run_against_table(table, send, data, set())
+    got = second(table, send, data, set())
     check("a run in which every release can be had: the ten rows that "
           "are there are the same and seven are new; fourteen verdicts "
           "and four first releases are as they were, twelve releases are "
@@ -306,8 +360,8 @@ def case_run_against_table(tmp, table, data, held):
     check("the release that has rows now and none in the table stops the "
           "load, and does not when it is reviewed",
           (stops(got),
-           stops(ct.run_against_table(table, send, data, REVIEWED)),
-           ct.run_against_table(table, send, data, REVIEWED)["listed"]
+           stops(second(table, send, data, REVIEWED)),
+           second(table, send, data, REVIEWED)["listed"]
            ["unknown in the table, now with rows, reviewed"]),
           ([("first_rows", "urllib3", "1.1")], [], [("urllib3", "1.1")]))
     check("it would send 17 rows and 35 releases",
@@ -324,7 +378,7 @@ def case_run_against_table(tmp, table, data, held):
     def changed(how, what="stops"):
         other = copy.deepcopy(table)
         how(other)
-        got = ct.run_against_table(other, send, data, REVIEWED)
+        got = second(other, send, data, REVIEWED)
         return stops(got) if what == "stops" else got[what]
 
     def at(key, **values):
@@ -344,7 +398,7 @@ def case_run_against_table(tmp, table, data, held):
               ("is_private", True), ("module_depth", 4),
               ("inherited_by", 3), ("score", -3.0))],
           [[("row_would_change", "boto3", "1.1")]] * 6)
-    said = ct.run_against_table(
+    said = second(
         (lambda t: (at(row, in_dunder_all=True)(t), t)[1])(
             copy.deepcopy(table)), send, data, REVIEWED)["stops"][0]
     check("and the stop says what the table has and what the load brings",
@@ -355,7 +409,7 @@ def case_run_against_table(tmp, table, data, held):
     both["rows"][row]["in_dunder_all"] = True
     sent = copy.deepcopy(send)
     sent["rows"][row]["in_dunder_all"] = True
-    got = ct.run_against_table(both, sent, data, REVIEWED)
+    got = second(both, sent, data, REVIEWED)
     check("a row that is in __all__ in the table and in the run is the "
           "same, and is counted as such",
           (stops(got), got["rows_there_in_dunder_all"]), ([], 1))
@@ -390,12 +444,12 @@ def case_run_against_table(tmp, table, data, held):
     silent, named = copy.deepcopy(send), copy.deepcopy(table)
     silent["releases"][("boto3", "1.2")]["version_from"] = None
     release(("boto3", "1.2"), version_from="1.1")(named)
-    got = ct.run_against_table(named, silent, data, REVIEWED)
+    got = second(named, silent, data, REVIEWED)
     check("a run that does not say what a release was compared with, where "
           "the table does: the load would empty it, and that stops it. "
           "Where the table does not say either, nothing does",
           (stops(got), got["stops"][0]["text"],
-           stops(ct.run_against_table(table, silent, data, REVIEWED))),
+           stops(second(table, silent, data, REVIEWED))),
           ([("older_version_would_change", "boto3", "1.2")],
            "the table says the release was compared with 1.1, the run does "
            "not say with what", []))
@@ -428,18 +482,18 @@ def case_run_against_table(tmp, table, data, held):
 
     apart = dict(send, disagree={"idna": (1, 0, 0)})
     check("a run whose two files do not agree on a package stops it",
-          stops(ct.run_against_table(table, apart, data, REVIEWED)),
+          stops(second(table, apart, data, REVIEWED)),
           [("files_disagree", "idna", "")])
     older = dict(send, lacks=["releases.csv has no column version_from"])
     newer = ["the two positions of 2 moved parameter(s)",
              "3 parameter list(s)"]
-    got = ct.run_against_table(table, older, data, REVIEWED, newer)
+    got = second(table, older, data, REVIEWED, newer)
     check("files from before the columns of §43, over a table that holds "
           "what only newer files give: the load would refuse them (rule "
           "D), and the check says so first. Over a table that holds none "
           "of it they stop nothing. The run of this test lacks no column",
           (stops(got), got["stops"][0]["text"],
-           stops(ct.run_against_table(table, older, data, REVIEWED, [])),
+           stops(second(table, older, data, REVIEWED, [])),
            send["lacks"]),
           ([("older_files", "", "")],
            "releases.csv has no column version_from. The table holds the "
@@ -450,7 +504,7 @@ def case_run_against_table(tmp, table, data, held):
           "is listed as kept, and stops nothing",
           (lambda got: (stops(got), got["listed"].get(
               "a verdict the table keeps (rule B)")))(
-              ct.run_against_table(table, dict(send, releases={
+              second(table, dict(send, releases={
                   **send["releases"], ("boto3", "1.2"): {
                       "status": "no_baseline", "n_changes": 0,
                       "version_from": None, "day": "2026-03-10"}}), data,
@@ -471,7 +525,7 @@ def case_after_the_load(table, data, send):
         after["releases"][key] = {
             "status": r["status"], "n_changes": r["n_changes"],
             "day": r["day"], "version_from": r["version_from"]}
-    got = ct.table_against_file(after, data)
+    got = first(after, data)
     check("the table as the load leaves it still holds the data file, "
           "and what became of the releases without a verdict is listed",
           (got["stops"], got["file_rows_the_same"], got["releases_became"]),
@@ -480,7 +534,7 @@ def case_after_the_load(table, data, send):
                 [("typing-extensions", "1.2")],
             "unknown, analysed in the table": [("urllib3", "1.1")],
             "unknown, no_baseline in the table": [("certifi", "1.0")]}))
-    got = ct.run_against_table(after, send, data, REVIEWED)
+    got = second(after, send, data, REVIEWED)
     check("the same run again: every row is there and the same, nothing "
           "is new, and nothing stops",
           (got["stops"], got["counts"], got["detail_keys_added"]),
@@ -499,13 +553,33 @@ class Answer(list):
         return list(self)
 
 
+def fingerprint(table, key):
+    """What the database answers for a release's rows (ct.prints_sql),
+    written here a second time: eleven values of a row, each with its
+    length before it, the rows in the order of their keys."""
+    said = []
+    for full, r in sorted(((k, r) for k, r in table["rows"].items()
+                           if k[:2] == key), key=lambda kr: kr[0]):
+        paths = r["detail"].get("export_paths") or []
+        used = [table["usage"].get(s, 0) for s in (full[2], *paths)]
+        for v in (full[2], full[3], full[4],
+                  short_message(full[3], r["detail"]["griffe_message"]),
+                  "1" if r["is_private"] else "0", str(r["module_depth"]),
+                  str(r["inherited_by"]), ";".join(paths),
+                  "" if r["score"] is None else "%.9f" % r["score"],
+                  str(used[0]), str(max(used))):
+            said.append("%d:%s" % (len(v), v))
+    return hashlib.sha256("".join(said).encode()).hexdigest()
+
+
 class Conn:
-    """A connection that answers the three reads and records what it is
+    """A connection that answers the four reads and records what it is
     sent. `lists` is how many parameter lists its table holds, for the
     loader's rule D."""
 
     def __init__(self, table, lists=0):
         self.table, self.sql, self.lists = table, [], lists
+        self.ids = {key: i for i, key in enumerate(table["releases"], 1)}
 
     def __enter__(self):
         return self
@@ -526,19 +600,26 @@ class Conn:
                           if r["status"] == "analysed_clean"
                           and r["version_from"] is not None)
         if "FROM release r JOIN package p" in sql:
-            return [(k[0], k[1], r["status"], r["n_changes"], r["day"] or None,
-                     r["version_from"])
+            return [(self.ids[k], k[0], k[1], r["status"], r["n_changes"],
+                     r["day"] or None, r["version_from"])
                     for k, r in self.table["releases"].items()]
+        if "GROUP BY b.release_id" in sql:
+            n = collections.Counter(k[:2] for k in self.table["rows"])
+            return [(self.ids[k], n[k], fingerprint(self.table, k))
+                    for k in n]
         if "FROM breakage b" in sql:
-            self.version = params["v"]
+            self.version, self.whole = params["v"], params["whole"]
             return [(k[0], k[1], k[2], k[3], k[4] or None, r["is_private"],
                      r["module_depth"], r["is_top_level"], r["in_dunder_all"],
                      r["inherited_by"],
                      json.dumps(r["detail"]) if i % 2 else r["detail"],
                      r["score"])
-                    for i, (k, r) in enumerate(self.table["rows"].items())]
+                    for i, (k, r) in enumerate(self.table["rows"].items())
+                    if "= ANY(:whole)" not in sql
+                    or self.ids[k[:2]] in params["whole"]]
         if "FROM usage_index" in sql:
-            return list(self.table["usage"].items())
+            return [(s, n) for s, n in self.table["usage"].items()
+                    if "= ANY(:names)" not in sql or s in params["names"]]
         return []
 
 
@@ -553,12 +634,10 @@ class Engine:
 def run_command(held_path, folder, table, lists=0, options=()):
     """The command on a run's folder, with `table` for the database:
     (exit code, what was printed, the connection)."""
-    caps = {"version_from": True, "sub_target": True, "inherited_by": True,
-            "signatures": True}
     conn = Conn(table, lists)
     real = (db.connect, db.check_schema, sys.argv)
     db.connect = lambda: Engine(conn)
-    db.check_schema = lambda c, lossy: caps
+    db.check_schema = lambda c, lossy: CAPS
     sys.argv = ["check_table.py", "--out", str(folder), "--held",
                 str(held_path), *options]
     out = io.StringIO()
@@ -575,13 +654,6 @@ def run_command(held_path, folder, table, lists=0, options=()):
 
 def case_command(tmp, table, held_path):
     print("\n4. THE COMMAND")
-    caps = {"version_from": True, "sub_target": True, "inherited_by": True,
-            "signatures": True}
-    conn = Conn(table)
-    check("the table is read as it is: releases, rows with their detail "
-          "(as text or as an object) and path length's score, usage",
-          (ct.read_table(conn, caps) == table, conn.version, len(conn.sql)),
-          (True, "path-length", 3))
 
     def run(folder, table, lists=0):
         return run_command(held_path, folder, table, lists)
@@ -599,7 +671,7 @@ def case_command(tmp, table, held_path):
     check("the transaction is made read-only before anything is read, "
           "and nothing but SELECTs follows",
           (conn.sql[0], [q.split()[0] for q in conn.sql[1:]]),
-          ("SET TRANSACTION READ ONLY", ["SELECT"] * 3))
+          (BEGINS, ["SELECT"] * 4))
     check("the report names what was compared, in_dunder_all and the "
           "keys of detail among it",
           "  each row that is there was held to the table in is_private, "
@@ -610,10 +682,12 @@ def case_command(tmp, table, held_path):
     check("both parts are printed",
           ["10 of the data file's 10 rows are in the table and the same"
            in printed,
+           "       0  releases have the file's rows by their fingerprint; "
+           "the 10 rows\n          of 10 others were read" in printed,
            "2 rows on 1 releases the data file does not hold" in printed,
            "the load would send 17 rows and 35 releases" in printed,
            "      10  rows that are there, the same" in printed],
-          [True] * 4)
+          [True] * 5)
 
     code, printed, _ = run(tmp / "three", table)
     check("the run on three packages, which has nothing to stop on: exit "
@@ -642,7 +716,7 @@ def case_command(tmp, table, held_path):
            "table holds 3 parameter list(s), and the load refuses such "
            "files" in printed,
            conn.sql[0], [q.split()[0] for q in conn.sql[1:]]),
-          (1, True, True, "SET TRANSACTION READ ONLY", ["SELECT"] * 6))
+          (1, True, True, BEGINS, ["SELECT"] * 7))
     code, printed, _ = run(old, table)
     check("over a table that holds nothing only newer files give: exit "
           "code 0", (code, "THE LOAD MAY RUN." in printed), (0, True))
@@ -665,8 +739,8 @@ def case_taken_back(tmp, table, held_path):
     def judged(how=lambda t: None):
         other = copy.deepcopy(table)
         how(other)
-        return (stops(ct.table_against_file(other, data)),
-                stops(ct.run_against_table(other, send, data, accepted)))
+        return (stops(first(other, data)),
+                stops(second(other, send, data, accepted)))
 
     def taken(t):
         t["rows"].pop(row)
@@ -689,6 +763,13 @@ def case_taken_back(tmp, table, held_path):
               status="analysis_failed"))[0], both[:1])
     check("both are: the table holds what the file does, and the run may "
           "be loaded", judged(taken), ([], []))
+    used, counted = copy.deepcopy(data), copy.deepcopy(table)
+    used["taken_back"][row[:2]][2][row].update(user_count=3,
+                                               alias_user_count=3)
+    counted["usage"]["boto3.gone"] = 3
+    check("a row with a usage count, in the file and in the table: as the "
+          "file has it, so that stops the load too",
+          stops(first(counted, used)), both)
 
     def other_row(t):
         loaded(t)
@@ -752,6 +833,213 @@ def case_taken_back(tmp, table, held_path):
           out.getvalue(), text + "\n")
 
 
+def case_reading(table, data):
+    print("\n6. WHAT IS READ (NOTES §49)")
+    row = ("boto3", "1.1", "boto3.gone", "OBJECT_REMOVED", "")
+    held = data["changes"][("boto3", "1.1")]
+
+    def read(how=lambda t: None, send=None, data=data):
+        other = copy.deepcopy(table)
+        how(other)
+        JUDGED.append((other, data, send))
+        conn = Conn(other)
+        got = ct.read_table(conn, CAPS, data, send)
+        return got, {k[:2] for k in got["rows"]}, conn
+
+    got, _, conn = read(send={"releases": table["releases"]})
+    check("of releases a run sends the table is read as it is: the rows "
+          "with their detail (as text or as an object) and path length's "
+          "score",
+          (got["releases"] == table["releases"], got["rows"]
+           == table["rows"], got["same"], conn.version, len(conn.sql)),
+          (True, True, set(), "path-length", 4))
+    got, _, conn = read()
+    check("a table that has the file's ten rows: their ten releases are "
+          "the same by the fingerprint, and no row and no count is read. "
+          "How many rows a release has is known of each, of the one that "
+          "aged out too",
+          (got["same"] == set(data["changes"]), got["rows"], conn.whole,
+           got["usage"], len(got["counts"]), got["counts"][("boto3", "0.9")]),
+          (True, {}, [], {}, 11, 2))
+
+    def other_depth(t):
+        t["rows"][row]["module_depth"] = 5
+
+    def counted(t):
+        t["usage"].update({"boto3.gone": 3, "boto3.api.gone": 7, "x.y": 9})
+
+    got, whole, conn = read(other_depth)
+    check("one row that is another: its release is read whole, and no "
+          "other",
+          (whole, len(got["same"]), len(conn.whole)),
+          ({("boto3", "1.1")}, 9, 1))
+    check("and only the counts it is held to are asked for",
+          read(counted)[0]["usage"], {"boto3.gone": 3})
+
+    # A row of the file that has an export path, and the table with and
+    # without it.
+    path = copy.deepcopy(data)
+    path["changes"][("boto3", "1.1")][row].update(
+        export_paths="boto3.api.gone", user_count=3, alias_user_count=7)
+
+    def with_path(t):
+        counted(t)
+        t["rows"][row]["detail"]["export_paths"] = ["boto3.api.gone"]
+
+    check("the table has the file's export path and the counts of both "
+          "names: the same by the fingerprint. While the table has no "
+          "export paths the release is read, and nothing stops",
+          [(whole, stops(ct.table_against_file(got, path))) for got, whole, _
+           in (read(with_path, data=path), read(counted, data=path))],
+          [(set(), []), ({("boto3", "1.1")}, [])])
+
+    # A release with six rows: two that differ in the parameter alone,
+    # names that a dictionary sorts otherwise than their characters'
+    # numbers do, a long value, and a row with two export paths. The table
+    # gives them in another order than the file.
+    more, grown = copy.deepcopy(data), copy.deepcopy(table)
+    for symbol, kind, sub, said, paths in (
+            ("boto3.a", "PARAMETER_REMOVED", "b", "1", []),
+            ("boto3.a", "PARAMETER_REMOVED", "C", "2", []),
+            ("boto3._a", "OBJECT_REMOVED", "", "3",
+             ["boto3.pub.a", "boto3.api.a"]),
+            ("boto3.Zed", "ATTRIBUTE_CHANGED_VALUE", "",
+             "Attribute value was changed: " + "\u00e9" * 3000, []),
+            ("boto3.\u00e9", "OBJECT_REMOVED", "", "5", [])):
+        key = ("boto3", "1.1", symbol, kind, sub)
+        more["changes"][key[:2]][key] = {
+            **held[row], "symbol": symbol, "kind": kind, "sub_target": sub,
+            "message": short_message(kind, said),
+            "export_paths": ";".join(paths)}
+        grown["rows"][key] = copy.deepcopy(table["rows"][row])
+        grown["rows"][key]["detail"].update(
+            griffe_message=said, griffe_kind=kind,
+            **({"export_paths": paths} if paths else {}))
+    more["releases"][("boto3", "1.1")] = (
+        "analysed", 6, data["releases"][("boto3", "1.1")][2])
+    grown["releases"][("boto3", "1.1")]["n_changes"] = 6
+    grown["rows"] = dict(reversed(grown["rows"].items()))
+    check("a release with six rows that the table gives in another order, "
+          "a long value and two export paths among them: the same by the "
+          "fingerprint, and nothing stops",
+          (read(lambda t: t.update(grown), data=more)[1],
+           stops(first(grown, more))), (set(), []))
+
+    def without_verdict(t):
+        t["rows"][("boto3", "1.0", *row[2:])] = copy.deepcopy(t["rows"][row])
+
+    check("rows under a release the file has no verdict for are counted "
+          "and not read",
+          (lambda got: (got[1], got[0]["counts"][("boto3", "1.0")]))(
+              read(without_verdict)), (set(), 1))
+
+    def older(version):
+        return lambda t: t["releases"][("boto3", "1.1")].update(
+            version_from=version)
+
+    check("the version a release was compared with stands on the release: "
+          "the file's own or none is the same, and another is read",
+          [read(older(v))[1] for v in (None, "1.0", "0.9")],
+          [set(), set(), {("boto3", "1.1")}])
+
+    plain = ct.print_of(held)
+
+    def altered(**values):
+        return ct.print_of({row: {**held[row], **values}})
+
+    got = {name: altered(**{name: value}) for name, value in (
+        ("symbol", "boto3.gone2"), ("kind", "OBJECT_CHANGED_KIND"),
+        ("sub_target", "x"), ("message", "another"), ("is_private", 1),
+        ("module_depth", 7), ("inherited_by", 7),
+        ("export_paths", "boto3.api.gone"), ("score", -7.0),
+        ("user_count", 7), ("alias_user_count", 7))}
+    check("each of the eleven values of a row changes the fingerprint, "
+          "each to another one, and so does a second row",
+          (len({plain, *got.values()}),
+           ct.print_of({**held, (*row[:2], "z", *row[3:]): held[row]})
+           == plain), (12, False))
+    check("a letter that goes over from one value to the next changes it, "
+          "a minus before a zero does not",
+          (altered(kind="xy", sub_target="z") == altered(kind="x",
+                                                         sub_target="yz"),
+           altered(score=-0.0) == altered(score=0.0)), (False, True))
+    check("every judgement of this script but those of this case was made "
+          "twice, with every row read and with what is read now: the same "
+          "answer, each time", (apart, len(JUDGED) > 100), ([], True))
+
+
+def case_postgres():
+    """The tables of this script in a real PostgreSQL, when one is
+    named: is what read_table reads there what it reads of the stand-in?
+    That is the test of the SQL. Only temporary tables are made, in a
+    transaction that is taken back."""
+    print("\n7. THE SAME ON A REAL POSTGRESQL")
+    url = os.environ.get("CHECK_TABLE_TEST_DATABASE", "")
+    if not url:
+        print("  not run: CHECK_TABLE_TEST_DATABASE names no database. It "
+              "can be any local one,\n  "
+              "postgresql://postgres:postgres@localhost:5432/breakrank for "
+              "one.")
+        return
+    if urllib.parse.urlsplit(url).hostname not in ("localhost", "127.0.0.1"):
+        sys.exit("CHECK_TABLE_TEST_DATABASE is for a database on this "
+                 "machine")
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine(url.replace("postgresql://",
+                                       "postgresql+psycopg://", 1))
+    tables = {
+        "package": "id integer, name text",
+        "release": "id integer, package_id integer, version text, "
+                   "analysis_status text, n_changes integer, released_at "
+                   "timestamptz, version_from text",
+        "breakage": "id integer, release_id integer, symbol_path text, "
+                    "kind text, sub_target text, is_private boolean, "
+                    "module_depth integer, is_top_level boolean, "
+                    "in_dunder_all boolean, inherited_by integer, detail "
+                    "jsonb",
+        "prediction": "breakage_id integer, model_version text, score real",
+        "usage_index": "symbol_path text, user_count integer"}
+    other = []
+    with engine.connect() as conn:
+        conn.execute(text("SET LOCAL TIME ZONE 'UTC'"))
+        for name, columns in tables.items():
+            conn.execute(text(f"CREATE TEMPORARY TABLE {name} ({columns})"))
+
+        def fill(name, rows):
+            conn.execute(text(f"DELETE FROM pg_temp.{name}"))
+            if rows:
+                n = len(rows[0])
+                conn.execute(
+                    text(f"INSERT INTO pg_temp.{name} VALUES ("
+                         + ", ".join(f":c{i}" for i in range(n)) + ")"),
+                    [{f"c{i}": v for i, v in enumerate(r)} for r in rows])
+
+        for at, (table, data, send) in enumerate(JUDGED):
+            there = Conn(table)
+            fill("package", [(i, k[0]) for k, i in there.ids.items()])
+            fill("release", [(i, i, k[1], r["status"], r["n_changes"],
+                              r["day"] or None, r["version_from"])
+                             for (k, i), r in zip(there.ids.items(),
+                                                  table["releases"].values())])
+            rows = list(enumerate(table["rows"].items(), 1))
+            fill("breakage", [
+                (i, there.ids[k[:2]], k[2], k[3], k[4], r["is_private"],
+                 r["module_depth"], r["is_top_level"], r["in_dunder_all"],
+                 r["inherited_by"], json.dumps(r["detail"]))
+                for i, (k, r) in rows])
+            fill("prediction", [
+                (i, v, s) for i, (_, r) in rows if r["score"] is not None
+                for v, s in (("path-length", r["score"]), ("other", 5.0))])
+            fill("usage_index", list(table["usage"].items()))
+            if (ct.read_table(conn, CAPS, data, send)
+                    != ct.read_table(there, CAPS, data, send)):
+                other.append(at)
+        conn.rollback()
+    check(f"each of the {len(JUDGED)} tables of this script: the same is "
+          "read of it there", other, [])
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory() as tmp_name:
         tmp = pathlib.Path(tmp_name).resolve()
@@ -765,6 +1053,8 @@ def main() -> None:
         tc.catchup(tmp, "three", held, names=tc.NAMES[:3])
         case_command(tmp, table, held_path)
         case_taken_back(tmp, table, held_path)
+        case_reading(table, data)
+        case_postgres()
     print("\n" + "=" * 60)
     if failures:
         print(f"{len(failures)} FAILED: {', '.join(failures)}")

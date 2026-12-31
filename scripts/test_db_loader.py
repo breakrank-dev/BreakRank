@@ -85,7 +85,8 @@ from the real differ; here it is what the loader sends:
  15. check_schema finds the table of 008 and the column of 009 when they
      are there, and says so when they are not.
  16. The dry run counts the lists and the releases that name their
-     older version, and says that moved_to is not loaded.
+     older version, and says how many of the places in moved_to it
+     sends and how many it does not (NOTES §48).
 
 Five more from 26 Dec (NOTES §44), for a run that starts from the
 published data and is loaded by a role that may not delete:
@@ -135,8 +136,10 @@ One more from 30 Dec (NOTES §46):
      find is set to 0, by an update. The load says how many, and names
      the module names among them that the scan did not follow. A scan
      that is not finished, or was made for another changes.csv, is
-     refused before the database is asked. Counts without a usage.json
-     are written as before, and nothing else changes.
+     refused before the database is asked. So is a usage.csv that is not
+     the file the scan wrote, by its sha256, and a run's counts without a
+     usage.json (NOTES §48). Counts from before there were runs have
+     none: they are written as before, and nothing else changes.
 
 The same fixture was also loaded into a real Postgres built from the API side's
 migrations 001-006, 001-005 and 001-004, first with the old loader
@@ -479,18 +482,22 @@ def case_unlisted(chg: pd.DataFrame, rel: pd.DataFrame) -> None:
 
 
 class ScoringConn(FakeConn):
-    """FakeConn that also reads the breakage ids back, says how many scores
-    the version already holds, and records what each DELETE was for."""
+    """FakeConn that also reads the breakage ids back, of the releases it
+    is asked for, says how many scores the version already holds and how
+    many rows the table has, and records what each DELETE was for."""
 
     def __init__(self, held: int):
         super().__init__()
-        self.held, self.deleted = held, []
+        self.held, self.deleted, self.of = held, [], []
 
     def execute(self, stmt, params=None):
         sql = str(stmt)
         if "SELECT count(*) FROM prediction" in sql:
             self.sql.append(sql)
             return _Result([(self.held,)])
+        if sql == "SELECT count(*) FROM breakage":
+            self.sql.append(sql)
+            return _Result([(4321,)])
         if "DELETE FROM prediction" in sql:
             self.sql.append(sql)
             self.deleted.append(params["v"])
@@ -500,11 +507,14 @@ class ScoringConn(FakeConn):
             names = {i: n for n, i in self.pkg.items()}
             rel = {i: (r["package_id"], r["version"])
                    for i, r in enumerate(self.rel, 1)}
+            asked = params["loaded"] if "= ANY(:loaded)" in sql else rel
+            self.of = [(names[rel[i][0]], rel[i][1]) for i in asked]
             return _Result([(bid, rel[b["release_id"]][0],
                              names[rel[b["release_id"]][0]],
                              rel[b["release_id"]][1], b["symbol_path"],
                              b["kind"], b.get("sub_target", ""))
-                            for bid, b in enumerate(self.brk, 1)])
+                            for bid, b in enumerate(self.brk, 1)
+                            if b["release_id"] in asked])
         return super().execute(stmt, params)
 
 
@@ -547,6 +557,23 @@ def case_scores(chg: pd.DataFrame, rel: pd.DataFrame) -> None:
                and dele < ins), (None, ["lambdarank-test"], True))
         check("and the load says how many it replaced",
               "replacing 12 from earlier loads" in out, True)
+        with_rows = [("alpha", "1.1.0"), ("alpha", "1.3.0"),
+                     ("beta", "2.1.0"), ("beta", "2.2.0"), ("gamma", "0.2")]
+        check("the ids come back of the five releases with rows in this "
+              "load and of no other, and how many rows the table has is "
+              "asked as a number",
+              (sorted(conn.of), "9 sent, 4,321 in table" in out),
+              (with_rows, True))
+        extra = {("alpha", "1.2.0", "alpha.x", "OBJECT_REMOVED", ""): 0.5,
+                 ("nobody", "0.0", "x", "OBJECT_REMOVED", ""): 0.5}
+        conn, out, code, _ = load(0, {**scores, **extra})
+        check("without scores too: a load says when two changes had one "
+              "key, and needs the ids for that",
+              sorted(load(0, None)[0].of), with_rows)
+        check("and of a release that this load only has a score for; a "
+              "release the table does not have is not asked for",
+              (sorted(conn.of), code),
+              (sorted([*with_rows, ("alpha", "1.2.0")]), None))
         conn, out, code, (dele, ins) = load(19, scores)
         check("under half the scores the version holds: refused, before "
               "any delete or write",
@@ -1234,28 +1261,41 @@ def case_dry_run_009() -> None:
     chg = pd.DataFrame([
         {**_par("eta", "1.0", "1.1", "eta.f", "PARAMETER_MOVED", "b"),
          "old_position": 1, "new_position": 2, "moved_to": "",
-         "export_paths": "eta.api.f"},
-        {**_row("eta", "1.0", "1.1", "eta.g", "2026-07-01"),
-         "old_position": "", "new_position": "",
-         "moved_to": "eta.sub.g", "export_paths": ""},
+         "moved_to_same_text": "", "export_paths": "eta.api.f"},
+        *({**_row("eta", "1.0", "1.1", f"eta.{name}", "2026-07-01"),
+           "old_position": "", "new_position": "",
+           "moved_to": f"eta.sub.{name}", "moved_to_same_text": same,
+           "export_paths": ""}
+          for name, same in (("g", "True"), ("h", "False"), ("i", "False"))),
     ])
     sig = pd.DataFrame([{"package": "eta", "version_from": "1.0",
                          "version_to": "1.1", "symbol": "eta.f",
                          "old_parameters": "[]", "new_parameters": "[]"}])
     usage = pd.DataFrame({"symbol": ["eta.f"], "user_count": [1]})
-    out = io.StringIO()
+    out, on = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out):
         db.dry_run(chg, usage, None, None, sig)
     text = out.getvalue()
     check("one list, one compared release that names its older version, "
-          "the keys by count, and moved_to counted as not loaded",
+          "the keys by count, and moved_to counted as not loaded, with "
+          "the one of the three whose text is the same",
           ("signatures          1   parameter lists (migration 008)" in text,
            "version_from        1   of the 1 compared release(s) say what "
            "they were compared" in text,
            "export_paths on 1 rows, positions on 1, kinds on 0" in text,
-           "moved_to on 0 (1 in the file are not loaded: LOAD_MOVED_TO is "
-           "False)" in text),
+           "moved_to on 0 (3 in the file, 1 of them with the same text; "
+           "not\n                loaded: LOAD_MOVED_TO is False)" in text),
           (True, True, True, True))
+    db.LOAD_MOVED_TO = True
+    try:
+        with contextlib.redirect_stdout(on):
+            db.dry_run(chg, usage, None, None, sig)
+    finally:
+        db.LOAD_MOVED_TO = False
+    check("with the switch on that one is sent, and the others are said",
+          "moved_to on 1; 2 more in the file are not sent: no True in\n"
+          "                moved_to_same_text beside them (NOTES §48)"
+          in on.getvalue(), True)
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         db.dry_run(changes(), usage, None, releases())
@@ -1265,7 +1305,8 @@ def case_dry_run_009() -> None:
            "data/signatures.csv" in out.getvalue(),
            "export_paths on 0 rows, positions on 0, kinds on 0" in
            out.getvalue(),
-           "moved_to on 0 (0 in the file are not loaded" in out.getvalue()),
+           "moved_to on 0 (0 in the file, 0 of them with the same text; "
+           "not" in out.getvalue()),
           (True, True, True))
 
 
@@ -1360,7 +1401,8 @@ class FilesAt:
 
     NAMES = {"DATA": "", "CHANGES": "changes.csv", "USAGE": "usage.csv",
              "PACKAGES": "packages.csv", "RELEASES": "releases.csv",
-             "SIGNATURES": "signatures.csv", "SCAN": "usage.json"}
+             "SIGNATURES": "signatures.csv", "SCAN": "usage.json",
+             "RUN": "run.json"}
 
     def __init__(self, folder):
         self.folder, self.saved = pathlib.Path(folder), {}
@@ -1757,9 +1799,10 @@ class NewerConn(AddingConn):
 
 
 def with_positions(chg: pd.DataFrame) -> pd.DataFrame:
-    """The same rows as a run writes them now: the three columns are
+    """The same rows as a run writes them now: the four columns are
     there, and these rows have nothing to say in them."""
-    return chg.assign(old_position="", new_position="", moved_to="")
+    return chg.assign(old_position="", new_position="", moved_to="",
+                      moved_to_same_text="")
 
 
 def case_older_files() -> None:
@@ -2010,6 +2053,9 @@ def case_scan() -> None:
         with FilesAt(tmp):
             (tmp / "changes.csv").write_text("package,symbol\n")
             digest = hashlib.sha256(b"package,symbol\n").hexdigest()
+            whole = "symbol,user_count\nalpha.f1,4\nzeta.x,1\n"
+            (tmp / "usage.csv").write_text(whole)
+            counts = hashlib.sha256(whole.encode()).hexdigest()
 
             def read(**scan):
                 if scan:
@@ -2019,7 +2065,8 @@ def case_scan() -> None:
                 except SystemExit as e:
                     return str(e.code).split(": ", 1)[1][:52]
 
-            good = {**said, "changes_sha256": digest}
+            good = {**said, "changes_sha256": digest,
+                    "usage_sha256": counts}
             check("load_scan: none without the file; the finished scan of "
                   "these rows; not one that is not finished, nor one that "
                   "was made for other rows",
@@ -2029,6 +2076,25 @@ def case_scan() -> None:
                   [None, good,
                    "the usage scan is not finished. Run ml/ingest/run_us",
                    "the usage scan was made for another changes.csv (sha"])
+            no_sum = {k: v for k, v in good.items() if k != "usage_sha256"}
+            got = [read(**no_sum)]
+            (tmp / "usage.csv").write_text(whole[:-9])
+            got.append(read(**good))
+            (tmp / "usage.csv").unlink()
+            got.append(read(**good))
+            check("nor one whose counts are not the file it wrote: a scan "
+                  "that does not say, a file that was cut off, and none",
+                  [c[:50] for c in got],
+                  ["this is not the file the usage scan wrote (sha256 "] * 3)
+            (tmp / "usage.json").unlink()
+            (tmp / "run.json").write_text("{}")
+            check("a run's counts without a usage.json: nobody can say "
+                  "whether they are whole",
+                  read(), "without it nobody can say whether the counts are "
+                  "who")
+            (tmp / "run.json").unlink()
+            (tmp / "usage.json").write_text(json.dumps(
+                {**good, "changes_sha256": "0" * 64}))
 
             chg.to_csv(tmp / "changes.csv", index=False)
             rel.to_csv(tmp / "releases.csv", index=False)
@@ -2061,7 +2127,9 @@ def case_scan() -> None:
             digest = hashlib.sha256(
                 (tmp / "changes.csv").read_bytes()).hexdigest()
             (tmp / "usage.json").write_text(json.dumps(
-                {**said, "changes_sha256": digest}))
+                {**said, "changes_sha256": digest, "usage_sha256":
+                 hashlib.sha256((tmp / "usage.csv").read_bytes())
+                 .hexdigest()}))
             code, text, _ = command("--dry-run")
             check("the dry run of a good one says what the counts are from",
                   (code, "  usage_index         2   from a scan of 1,467 "
