@@ -119,6 +119,24 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
 
+      # The fixer's own dependencies, libcst before all:
+      # scripts/test_next_bundle.py imports fixer.cli, which reaches
+      # fixer/locate.py, and libcst is declared in pyproject.toml, not in
+      # requirements.txt. Installing the project itself takes the versions
+      # declared there, so no version is written down in two places.
+      #
+      # IT CANNOT MOVE GRIFFE. requirements.txt pinned griffe==2.3.0 in the
+      # step above; pyproject.toml asks for >=2.2.0,<3, which 2.3.0 already
+      # satisfies, and pip leaves a satisfied requirement alone unless it is
+      # told to upgrade. The order of the two steps is what makes that so.
+      #
+      # AND THE SCRIPTS STILL READ THE REPOSITORY'S OWN fixer/. Each one puts
+      # the repository root on sys.path ahead of everything but its own
+      # folder, so `import fixer.cli` finds fixer/ here and never the copy in
+      # site-packages. The copy is installed for its dependencies.
+      - name: Install the fixer and its dependencies
+        run: python -m pip install .
+
       - name: Run the pipeline's test scripts
         env:
           PYTHONDONTWRITEBYTECODE: "1"

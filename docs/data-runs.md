@@ -185,11 +185,18 @@ before any of the four.
 | **Load** — "the usage scan is not finished" | `usage.json` has no `finished_at`: the scan ended on the 5% rule. That run cannot be loaded |
 | **Load** — "the usage scan was made for another changes.csv" | the scan and the run in the artifact are not one pair |
 | **Load** — "this is not the file the usage scan wrote", and `usage.json` "says None" | **a run made before `usage_sha256` existed cannot be loaded any more** (NOTES §48). Its `usage.json` has no `usage_sha256`, so nobody can say whether `usage.csv` is whole, and every name a cut-off file lacks would be set to 0 — which reads as "nobody imports it". `ml/db.py` (`load_scan`) refuses it: `None` is not the sha256 it computes. `--no-usage` would load it without any counts, and this workflow never passes that. There is nothing to mend; the run is made again |
-| **Check the table against the new data file** | **THE LOAD IS ALREADY WRITTEN.** This step runs after it, only on a real load, and it asks `check_table.py --no-run` whether the table holds `data/next/breakrank.sqlite`, row for row and release for release. A failure means the file and the table disagree about what was just loaded. **The data file must not be published**, nothing else may be loaded, and both sides have to look at it. The reasons are in the step's log, and in full in `data/check_table_after.json` on the runner. The summary says all of this in bold |
+| **Check the table against the new data file** | **THE LOAD IS ALREADY WRITTEN.** This step runs after it, only on a real load, and it asks `check_table.py --no-run` whether the table holds `data/next/breakrank.sqlite`, row for row and release for release. A failure means the file and the table disagree about what was just loaded. **The data file must not be published**, nothing else may be loaded, and both sides have to look at it. The reasons are in the step's log, and in full in `check_table_after.json`, which a failed job uploads as the artifact **`table-check`**, kept 30 days — with `check_table.json` from the check before the load beside it, when that one got that far. The summary says all of this in bold |
 
 A failed **Summary** step fails nothing: both are `continue-on-error`, because
 a mistake in a summary must not turn a good run or a good load into a failed
 one.
+
+**A failed load leaves its reasons behind.** Both checks write every list in
+full — `data/check_table.json` before the load, `data/check_table_after.json`
+after it — and the runner is thrown away with them, so a job that failed
+uploads whichever of the two exists as the artifact **`table-check`**, kept
+30 days. The step holds no secret, and neither file carries anything of the
+database but its answers.
 
 When the last check **passes**, the summary says that the data file may be
 published. On production that is the go-ahead for step 5 of the order above.

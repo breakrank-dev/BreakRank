@@ -284,6 +284,26 @@ jobs:
             | sed -e "s|$EXPECTED_DB_HOST|<the database host>|g"
         shell: bash
 
+      # Both checks write every list in full beside the run's files, and the
+      # runner is thrown away with them. A failed job is the one case where
+      # somebody has to read them, so they go up for the 30 days the run's
+      # own artifact lasts. NO SECRET ON THIS STEP, and it needs none: it
+      # copies two json files, and neither holds anything of the database but
+      # its answers. A mistake here must not turn a failure into a different
+      # one, so it is continue-on-error; a dry run, or a job that stopped
+      # before the first check, wrote neither file and uploads nothing.
+      - name: Upload what the checks wrote
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: table-check
+          path: |
+            data/check_table.json
+            data/check_table_after.json
+          if-no-files-found: ignore
+          retention-days: 30
+
       # A mistake here must not turn a good load into a failed one.
       - name: Summary
         if: always()
@@ -371,8 +391,9 @@ jobs:
                   echo "  after it, so nothing here undid anything."
                   echo "- **Both sides have to look at it** before anything"
                   echo "  else is loaded or published. The reasons are in"
-                  echo "  the step's log, and in"
-                  echo "  \`data/check_table_after.json\` on the runner."
+                  echo "  the step's log, and in full in"
+                  echo "  \`check_table_after.json\`, in this job's artifact"
+                  echo "  **table-check**."
                   ;;
                 *)
                   echo "Not checked (\`$AFTERWARDS\`): the job did not get"
