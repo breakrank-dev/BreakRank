@@ -15934,3 +15934,106 @@ by that machine's clock.
 
 macOS 27.3.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
 database was used, and no ingest was run on that machine.
+
+## 49. The check of the table and the load read a tenth of what they did (30 Dec)
+
+Neon's free plan stops a project for the rest of the month when it has
+sent 5 GB (47.3). A night of 500 packages was 72 MB, 2.2 GB a month: the
+check of the table, twice, which read every row, and the load, which
+read the id of every row back. With 1,000 packages it would have been
+over 4 GB. Now a night is 5.6 MB. What the check answers and what the
+load writes is the same as before, and 49.3 says how that was tried.
+
+### 49.1 The check: one line for every release
+
+`check_table.py` holds the table to the data file, row for row. For all
+but a few releases the answer is that the rows are the same, and for
+that they need not travel. The database now sends one line for every
+release with rows: how many there are, and a sha256 over eleven values
+of each: the symbol, the kind, the parameter, the message (long values
+shortened, 47.2), `is_private`, the module depth, `inherited_by`, the
+export paths, the score, and the two usage counts. These are all that
+the check holds the two to. The same is made from the data file. Each
+value has its length before it, so that two different rows cannot give
+one text, and the rows go in the order of their characters' numbers,
+which every database can be asked for.
+
+Where the two sums are the same, the table has the file's rows and no
+other. A release is read whole, and judged by its rows as before,
+
+- when the sums differ,
+- when the run sends it, for the second part of the check,
+- when its verdict is taken back (section 45).
+
+So a sum decides only what need not be looked at. Where the SQL and the
+script did not agree on some value, the release would be read, and the
+answer would be the old one. A few are read each time: 12 releases,
+4,311 rows, whose export paths the table does not have, because their
+old rows were kept (47.1). The usage counts are asked only for the names
+in the rows that are read. Everything is now read in one state of the
+table, since there are two questions where one was.
+
+### 49.2 The load: only the ids it needs
+
+The loader needs the ids of the rows it has written, for their scores.
+It read those of the whole table back, on every night. Now it asks for
+the releases it has rows or scores for.
+
+### 49.3 The same answers
+
+On a PostgreSQL 16 with the catch-up and a real night, as the load role,
+with a relay that counts what the database sends:
+
+| | before | now |
+|---|---|---|
+| `check_table.py`, a night, before its load | 31.5 MB | 2.5 MB |
+| the load of the night, 160 changes | 9.1 MB | 0.7 MB |
+| `check_table.py --no-run`, after it | 31.5 MB | 2.4 MB |
+
+The old check and the new one were run on the same table, as it is and
+with one thing damaged at a time: a message, the end of a long value, a
+column, a score, a missing row, a row too many, a usage count, the count
+of an export path, a verdict, a date, and so on, 19 in all. The exit
+code and `check_table.json` were the same each time, but for the three
+new numbers that say how much was read. The night was loaded with the
+old loader and with the new one, from the same start: the five tables
+were the same after both, and so was what is printed.
+
+The catch-up's own check still reads what it did, since that run sends
+nearly every release.
+
+### 49.4 The tests
+
+`scripts/test_check_table.py` has 60 checks now. Every judgement in it
+is made twice, with all rows read and with what is read now, and the two
+have to be one. Its database is a stand-in, which cannot test SQL. So
+all its tables, 121, can also be put into a real PostgreSQL, as
+temporary tables, and read there. That is done when
+`CHECK_TABLE_TEST_DATABASE` names one on the same machine, and is said
+to be left out when not. It was done here with two: one that sorts by
+the characters' numbers and one that sorts as a dictionary does.
+`scripts/test_db_loader.py` has 142 checks.
+
+44 conditions were broken one at a time, nine of them in the SQL, which
+only the real PostgreSQL can notice. Eight went unnoticed at first,
+because the test's table had one row for each release. A release with
+six rows was added, in another order than the file's and with a long
+value and two export paths, and three smaller cases. Now all are
+noticed.
+
+### 49.5 The checks on the first machine (30 Dec)
+
+The five test scripts were run once each on the first machine on
+30 Dec, in the foreground, from the repository root, at ebc861e, the
+second commit of this branch, each with `PYTHONDONTWRITEBYTECODE=1
+.venv/bin/python -B` and the script's name. The last ended at 23:28 IST
+by that machine's clock.
+
+- scripts/test_check_table.py: 60 checks of 60 in 3.1 seconds.
+- scripts/test_db_loader.py: 142 checks of 142 in 1.9 seconds.
+- scripts/test_check_run.py: 59 checks of 59 in 11.1 seconds.
+- scripts/test_next_bundle.py: 51 checks of 51 in 3.7 seconds.
+- scripts/test_ingest_fields.py: 65 checks of 65 in 1.4 seconds.
+
+macOS 27.3.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
+database was used, and no ingest was run on that machine.

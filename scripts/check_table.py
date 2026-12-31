@@ -83,14 +83,23 @@ run's files and the one the run started from, and does not ask the
 table. Before that file is published, --no-run makes part 1 alone, with
 --held naming it: the table has to hold it, row for row.
 
-WHAT IS READ is every row, with the long attribute values shortened, as
-the data file has them. The database does that (SHORT_DETAIL). Neon's
-free plan stops a project that has sent 5 GB in a month, and one check
-of 500 packages is 31 MB like this, where it was 71 (NOTES §47).
+WHAT IS READ. Neon's free plan stops a project that has sent 5 GB in a
+month, so rows are read only where they are needed (NOTES §49). The
+database sends one line for every release: what it says of it, how many
+rows it has, and one fingerprint, a sha256 over all that the data file
+has of those rows too (prints_sql). The same is made here from the data
+file (print_of). Where the two are the same, the table has the file's
+rows and no other, and none of them is read. A release is read whole
+when they differ, when the run sends it, and when it is on
+taken_back.txt; it is then judged row by row, as every release was
+before. So a fingerprint decides only what need not be looked at. Long
+attribute values are shortened by the database, as the data file has
+them (SHORT_DETAIL).
 """
 
 import argparse
 import collections
+import hashlib
 import json
 import pathlib
 import sys
@@ -141,26 +150,118 @@ def same_number(a, b) -> bool:
 
 # ------------------------------------------------------------------ reading
 
-def read_table(conn, caps: dict) -> dict:
-    """What the table holds, in three reads.
+def one_text(values: list) -> str:
+    """Each value with its length before it, so that two different rows
+    cannot give one text."""
+    return "".join(f"{len(v)}:{v}" for v in values)
+
+
+def print_of(rows: dict) -> str:
+    """The fingerprint of one release of the data file: a sha256 over
+    everything differs_in() holds the table to, but for the version the
+    release was compared with, which stands on the release. `rows` is
+    what read_data_file gives for the release."""
+    return hashlib.sha256("".join(one_text([
+        row["symbol"], row["kind"], row["sub_target"] or "", row["message"],
+        "1" if row["is_private"] else "0", str(int(row["module_depth"])),
+        str(int(row["inherited_by"] or 0)), row["export_paths"] or "",
+        f"{float(row['score']) + 0.0:.9f}", str(int(row["user_count"] or 0)),
+        str(int(row["alias_user_count"] or 0))])
+        for _, row in sorted(rows.items())).encode("utf-8")).hexdigest()
+
+
+def prints_sql(caps: dict) -> str:
+    """The database's side of print_of(), for every release with rows:
+    its id, how many it has, and the fingerprint. The two have to agree
+    to the character. Where they do not, by a mistake here or because the
+    table is another, the release is read whole and judged by its rows.
+    A row without export paths in the table, or without a score, gives
+    another fingerprint than the file's: that is allowed, and is seen in
+    the rows."""
+    sub = "b.sub_target" if caps.get("sub_target") else "''"
+    inherited = "b.inherited_by" if caps.get("inherited_by") else "0"
+    return f"""
+        SELECT b.release_id, count(*),
+               encode(sha256(convert_to(string_agg(w.words, ''
+                          ORDER BY b.symbol_path COLLATE "C",
+                                   b.kind COLLATE "C", {sub} COLLATE "C"),
+                      'UTF8')), 'hex')
+        FROM breakage b
+        LEFT JOIN prediction pr ON pr.breakage_id = b.id
+                               AND pr.model_version = :v
+        LEFT JOIN usage_index u ON u.symbol_path = b.symbol_path
+        LEFT JOIN LATERAL (
+            SELECT string_agg(x.path, ';' ORDER BY x.n) AS paths,
+                   max(a.user_count) AS most
+            FROM jsonb_array_elements_text(
+                     CASE WHEN jsonb_typeof(b.detail->'export_paths')
+                               = 'array'
+                          THEN b.detail->'export_paths' END)
+                 WITH ORDINALITY AS x (path, n)
+            LEFT JOIN usage_index a ON a.symbol_path = x.path) AS e ON true
+        CROSS JOIN LATERAL (
+            SELECT string_agg(length(coalesce(v.said, '')) || ':'
+                              || coalesce(v.said, ''), '' ORDER BY v.n)
+                   AS words
+            FROM unnest(ARRAY[
+                b.symbol_path, b.kind, {sub},
+                ({SHORT_DETAIL})->>'griffe_message',
+                CASE WHEN b.is_private THEN '1' ELSE '0' END,
+                b.module_depth::text, ({inherited})::text, e.paths,
+                to_char(pr.score::numeric, 'FM9999999990.000000000'),
+                coalesce(u.user_count, 0)::text,
+                greatest(u.user_count, e.most, 0)::text])
+                 WITH ORDINALITY AS v (said, n)) AS w
+        GROUP BY b.release_id"""
+
+
+def read_table(conn, caps: dict, data: dict, send: dict | None) -> dict:
+    """What the table holds, as far as it has to be read.
 
     {"releases": {(package, version): {status, n_changes, day,
                                        version_from}},
+     "counts": {(package, version): how many rows it has},
+     "same": the releases whose rows are the data file's, by their
+             fingerprint, and that were not read,
      "rows": {(package, version, symbol, kind, sub_target): {the typed
               columns, "detail": dict, "score": path length's or None}},
-     "usage": {symbol: count}}"""
+             of the releases that were read whole,
+     "usage": {symbol: count}, of what those are held to}
+
+    `data` is the data file, `send` what the run would load, or None."""
     from sqlalchemy import text
 
     older = ", r.version_from" if caps.get("version_from") else ", NULL"
-    releases = {}
-    for name, version, status, n, at, vf in conn.execute(text(f"""
-            SELECT p.name, r.version, r.analysis_status, r.n_changes,
+    scores = {"v": path_version(SHIPPED_LABEL)}
+    releases, ids = {}, {}
+    for i, name, version, status, n, at, vf in conn.execute(text(f"""
+            SELECT r.id, p.name, r.version, r.analysis_status, r.n_changes,
                    r.released_at{older}
             FROM release r JOIN package p ON p.id = r.package_id""")):
+        ids[int(i)] = (str(name), str(version))
         releases[(str(name), str(version))] = {
             "status": None if status is None else str(status),
             "n_changes": int(n or 0), "day": cr.day(at),
             "version_from": None if vf is None else str(vf)}
+    counts, prints = collections.Counter(), {}
+    for i, n, said in conn.execute(text(prints_sql(caps)), scores):
+        counts[ids[int(i)]], prints[ids[int(i)]] = int(n), str(said)
+
+    # Which releases need not be read: the file's rows and no other, by
+    # the fingerprint, and compared with the version the file says.
+    same = {key for key, said in prints.items()
+            if key in data["changes"]
+            and said == print_of(data["changes"][key])
+            and all(releases[key]["version_from"] in (None,
+                                                      row["version_from"])
+                    for row in data["changes"][key].values())}
+    whole = {key for key in counts
+             if key in data["taken_back"]
+             or (send is not None and key in send["releases"])
+             or (key not in same and key in data["releases"]
+                 and data["releases"][key][0] in VERDICTS)}
+    same -= whole
+
     sub = "b.sub_target" if caps.get("sub_target") else "''"
     inherited = "b.inherited_by" if caps.get("inherited_by") else "0"
     rows = {}
@@ -173,8 +274,10 @@ def read_table(conn, caps: dict) -> dict:
             JOIN release r ON r.id = b.release_id
             JOIN package p ON p.id = r.package_id
             LEFT JOIN prediction pr ON pr.breakage_id = b.id
-                                   AND pr.model_version = :v"""),
-            {"v": path_version(SHIPPED_LABEL)}):
+                                   AND pr.model_version = :v
+            WHERE b.release_id = ANY(:whole)"""),
+            {**scores, "whole": sorted(i for i, key in ids.items()
+                                       if key in whole)}):
         if isinstance(detail, str):
             detail = json.loads(detail)
         rows[(str(name), str(version), str(symbol), str(kind),
@@ -183,9 +286,18 @@ def read_table(conn, caps: dict) -> dict:
             "is_top_level": bool(top), "in_dunder_all": bool(in_all),
             "inherited_by": int(inherited_by or 0), "detail": detail or {},
             "score": None if score is None else float(score)}
+    # The counts those rows are held to: of the symbols and the export
+    # paths the data file has for them.
+    names = {s for key in whole
+             for held in (data["changes"].get(key, {}),
+                          data["taken_back"].get(key, (None, 0, {}))[2])
+             for row in held.values()
+             for s in [row["symbol"], *paths_of(row)]}
     usage = {str(s): int(n or 0) for s, n in conn.execute(text(
-        "SELECT symbol_path, user_count FROM usage_index"))}
-    return {"releases": releases, "rows": rows, "usage": usage}
+        "SELECT symbol_path, user_count FROM usage_index "
+        "WHERE symbol_path = ANY(:names)"), {"names": sorted(names)})}
+    return {"releases": releases, "counts": counts, "same": same,
+            "rows": rows, "usage": usage}
 
 
 def sending(run: dict) -> dict:
@@ -223,6 +335,11 @@ def sending(run: dict) -> dict:
 
 # ------------------------------------------------------------------ judging
 
+def paths_of(row: dict) -> list[str]:
+    """The export paths of a row of the data file."""
+    return [p for p in str(row["export_paths"] or "").split(";") if p]
+
+
 def differs_in(table: dict, full: tuple, row: dict) -> list[str] | None:
     """In what the table's row for one row of the data file is not that
     row: [] when it is the same, None when the table has none."""
@@ -231,7 +348,7 @@ def differs_in(table: dict, full: tuple, row: dict) -> list[str] | None:
         return None
     detail = have["detail"]
     older = (table["releases"].get(full[:2]) or {}).get("version_from")
-    paths = [p for p in str(row["export_paths"] or "").split(";") if p]
+    paths = paths_of(row)
     counts = [table["usage"].get(s, 0) for s in [row["symbol"]] + paths]
     words = short_message(row["kind"], detail.get("griffe_message") or "")
     return [what for what, wrong in (
@@ -251,7 +368,9 @@ def differs_in(table: dict, full: tuple, row: dict) -> list[str] | None:
 
 
 def table_against_file(table: dict, data: dict) -> dict:
-    """Part 1: does the table hold the data file?"""
+    """Part 1: does the table hold the data file? A release whose rows
+    are the file's by their fingerprint was not read: nothing of it is in
+    table["rows"], and all of it is the same."""
     stops, same = [], collections.Counter()
     became = collections.defaultdict(list)
     loose = {}
@@ -297,8 +416,8 @@ def table_against_file(table: dict, data: dict) -> dict:
                 same[f"{status}, the same"] += 1
             else:
                 became[f"{status}, {now} in the table"].append(key)
-            if table_keys and now != "analysed":
-                loose[key] = len(table_keys)
+            if table["counts"][key] and now != "analysed":
+                loose[key] = table["counts"][key]
 
     for key, (was, n_changes, old_rows) in sorted(data["taken_back"].items()):
         have = table["releases"].get(key) or {}
@@ -312,6 +431,9 @@ def table_against_file(table: dict, data: dict) -> dict:
     rows_same = no_score = 0
     differ = collections.Counter()
     for key, file_rows in sorted(data["changes"].items()):
+        if key in table["same"]:
+            rows_same += len(file_rows)
+            continue
         for full, row in sorted(file_rows.items()):
             bad = differs_in(table, full, row)
             if bad is None:
@@ -332,8 +454,8 @@ def table_against_file(table: dict, data: dict) -> dict:
                 rows_same += 1
 
     held = set(data["releases"])
-    outside = collections.Counter(k[:2] for k in table["rows"]
-                                  if k[:2] not in held)
+    outside = {key: n for key, n in table["counts"].items()
+               if key not in held}
     return {
         "stops": stops, "releases_same": dict(same),
         "releases_became": {k: sorted(v) for k, v in sorted(became.items())},
@@ -342,7 +464,10 @@ def table_against_file(table: dict, data: dict) -> dict:
         "file_rows_without_a_score_in_the_table": no_score,
         "rows_under_releases_without_a_verdict": sum(loose.values()),
         "releases_without_a_verdict_with_rows": sorted(loose),
-        "table_rows": len(table["rows"]),
+        "releases_the_same_by_fingerprint": len(table["same"]),
+        "releases_read_whole": len(by_release),
+        "rows_read": len(table["rows"]),
+        "table_rows": sum(table["counts"].values()),
         "table_releases": len(table["releases"]),
         "rows_on_releases_the_file_does_not_hold": sum(outside.values()),
         "releases_the_file_does_not_hold_with_rows": len(outside),
@@ -538,7 +663,11 @@ END $$;"""
 def describe(first: dict, second: dict | None, show: int = 12) -> str:
     lines = ["1. THE TABLE AGAINST THE DATA FILE",
              f"  {first['file_rows_the_same']:,} of the data file's "
-             f"{first['file_rows']:,} rows are in the table and the same"]
+             f"{first['file_rows']:,} rows are in the table and the same",
+             f"  {first['releases_the_same_by_fingerprint']:>6,}  releases "
+             "have the file's rows by their fingerprint; the "
+             f"{first['rows_read']:,} rows\n          of "
+             f"{first['releases_read_whole']:,} others were read"]
     for what, n in sorted(first["file_rows_differ"].items()):
         lines.append(f"  {n:>6,}  differ in {what}" if what != "the row is "
                      "not in the table" else f"  {n:>6,}  are not in the "
@@ -673,10 +802,12 @@ def main() -> None:
     engine = db.connect()
     with engine.connect() as conn:
         # Nothing this script sends may write. The database holds it to
-        # that: a write in a read-only transaction is an error.
-        conn.execute(text("SET TRANSACTION READ ONLY"))
+        # that: a write in a read-only transaction is an error. And all
+        # it reads is the table as it was at one moment.
+        conn.execute(text(
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
         caps = db.check_schema(conn, False)
-        table = read_table(conn, caps)
+        table = read_table(conn, caps, data, send)
         newer = (db.given_by_newer(conn, send["known"], caps)
                  if send and send["lacks"] else [])
 

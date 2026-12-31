@@ -1471,17 +1471,24 @@ def write_all(conn, changes, usage, packages, caps, score_map,
             SET {refresh}
     """, rows)
 
+    # Only of the releases this load has rows or scores for. Until 30 Dec
+    # every row of the table came back, 9 MB on a night that adds 160
+    # (NOTES §49).
     sub_sel = "sub_target" if has_sub else "''"
+    loaded = {r["release_id"] for r in rows} | {
+        rel_id[k[:2]] for k in score_map or {} if k[:2] in rel_id}
     found = conn.execute(text(f"""
         SELECT b.id, r.package_id, p.name, r.version, b.symbol_path, b.kind,
                {sub_sel}
         FROM breakage b
         JOIN release r ON r.id = b.release_id
         JOIN package p ON p.id = r.package_id
-    """)).fetchall()
+        WHERE b.release_id = ANY(:loaded)
+    """), {"loaded": sorted(loaded)}).fetchall()
     br_id = {(name, ver, sym, kind, sub or ""): bid
              for bid, _, name, ver, sym, kind, sub in found}
-    print(f"  breakage      {len(rows):>7,} sent, {len(br_id):,} in table")
+    in_table = conn.execute(text("SELECT count(*) FROM breakage")).scalar()
+    print(f"  breakage      {len(rows):>7,} sent, {in_table or 0:,} in table")
     if len(br_id) < len(set(keys)):
         print(f"  ** {len(set(keys)) - len(br_id):,} distinct changes did not "
               "survive the uniqueness key.\n  ** That is the sub_target "
