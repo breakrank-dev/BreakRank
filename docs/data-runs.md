@@ -42,13 +42,16 @@ each has to have the withdrawn verdicts taken out of it before anything is
 loaded into it. `check_table.py` refuses to go on while a table still holds
 one of them, so a forgotten step 2 stops the job rather than loading over it.
 
-**Nothing under `ml/` or `scripts/` changes between the rehearsal and
-production.** The point of the rehearsal is that the second load runs the
-same code over the same files; a change in between makes it a rehearsal of
-something else. If the pipeline must change, the catch-up starts again from
+**Nothing under `ml/`, `scripts/` or `fixer/`, and not `requirements.txt`,
+changes between the rehearsal and production.** The point of the rehearsal is
+that the second load runs the same code over the same files; a change in
+between makes it a rehearsal of something else. `fixer/` is in that list
+because the published data file both jobs start from is in `fixer/data/`, and
+`requirements.txt` because it is what pins griffe and everything else the two
+jobs install. If the pipeline must change, the catch-up starts again from
 a new Data run. Workflow B's summary compares the run's commit with the
-loader's and says so in bold when any file under those two folders differs —
-when it does, the rehearsal proved nothing.
+loader's and says so in bold when any of those differs — when it does, the
+rehearsal proved nothing.
 
 ---
 

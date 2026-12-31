@@ -190,6 +190,11 @@ jobs:
           import collections, csv, json, os, pathlib
 
           data = pathlib.Path("data")
+          # csv's default field limit is 131072 characters, and a changed
+          # default is source text of any length (decision 28: values above a
+          # million characters do occur). Without this the counting below ends
+          # in _csv.Error on real data and the run has no summary at all.
+          csv.field_size_limit(2**31 - 1)
 
           def rows(name):
               p = data / name

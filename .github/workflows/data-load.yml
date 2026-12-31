@@ -68,9 +68,10 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          # The run's commit has to be here too, to compare ml/ and scripts/
-          # between it and the loader's. Everything is fetched at checkout, so
-          # the comparison below needs no credentials of its own.
+          # The run's commit has to be here too, to compare the pipeline —
+          # ml/, scripts/, fixer/ and requirements.txt — between it and the
+          # loader's. Everything is fetched at checkout, so the comparison
+          # below needs no credentials of its own.
           fetch-depth: 0
           persist-credentials: false
 
@@ -281,13 +282,18 @@ jobs:
             elif [ "$RUN_SHA" = "$LOADER_SHA" ]; then
               echo "The same commit: the loader is the code that made the run."
             else
-              changed=$(git diff --name-only "$RUN_SHA" "$LOADER_SHA" -- ml scripts || true)
+              # fixer/ is in here because the published data file both jobs
+              # start from lives in fixer/data/, so a change there changes
+              # what the run is checked against and what the load compares.
+              changed=$(git diff --name-only "$RUN_SHA" "$LOADER_SHA" -- ml scripts fixer requirements.txt || true)
               if [ -z "$changed" ]; then
-                echo "No file under \`ml/\` or \`scripts/\` differs."
+                echo "Nothing under \`ml/\`, \`scripts/\` or \`fixer/\` differs,"
+                echo "and \`requirements.txt\` is the same."
               else
-                echo "**Files under \`ml/\` or \`scripts/\` DIFFER between the"
-                echo "run's commit and the loader's. The run was made by other"
-                echo "code than the code loading it:**"
+                echo "**The pipeline DIFFERS between the run's commit and the"
+                echo "loader's — a file under \`ml/\`, \`scripts/\` or"
+                echo "\`fixer/\`, or \`requirements.txt\`. The run was made by"
+                echo "other code than the code loading it:**"
                 echo
                 echo '```'
                 echo "$changed"
