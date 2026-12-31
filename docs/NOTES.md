@@ -16263,3 +16263,32 @@ the single split. The lift is what is compared.
   then, that takes `--again` with the reason, and both lines stay.
 - Any later look, for whatever reason, is made with `--again` too, and
   is called a second look wherever it is quoted.
+
+### 50.8 The rehearsal on the first machine (31 Dec)
+
+`scripts/test_holdout.py` was run once on the first machine on 31 Dec,
+in the foreground, from the repository root, at 8219b69, the first
+commit of this branch, with `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python
+-B`. It makes up data in a temporary folder and runs the final
+evaluation on it from start to end: 55 checks of 55 in
+228 seconds. It ended at 13:18 IST by that machine's clock.
+
+macOS 27.3.1, Python 3.12.16 in .venv, pandas 3.0.5,
+numpy 2.5.2, scikit-learn 1.9.0, LightGBM 4.7.0. In
+October the model was measured with Python 3.12.14, pandas 3.0.5, numpy
+2.5.2, scikit-learn 1.9.0 and LightGBM 4.7.0 (36.2).
+
+The frozen files on that machine, before the opening:
+
+| file | rows | sha256 |
+|---|---|---|
+| data/features.csv | 16,580 | `93c5272deb99e588600cdd8ae1f95f059c7cad61e7bd367fa6a0fa58ec1856de` |
+| data/holdout.csv | 4,873 | `1ad37be66547f368bcba4c9109818f7d8e84ea0921e3cb99f90bee00b8559491` |
+| data/holdout_manifest.csv | 351 | `7f04e8120588e213ea274a952207a4632dc2942d11c21f7369d22e754d8b025b` |
+
+The upgrades in data/holdout.csv have the fingerprint 9b524ece19cf, as
+in 50.1. Only the columns with the names were read for it. features.csv
+is the file of 36.2, on which the figures of the older releases were
+measured. There is no `data/holdout_ledger.csv`: the set has not been
+opened. A copy of the frozen files is kept in a second place, and these
+sums tell whether it is the same.
