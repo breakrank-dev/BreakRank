@@ -16220,6 +16220,11 @@ and 13. That is few, and no claim rests on them alone.
 grows with the share of used rows, which is 0.054 here and was 0.079 at
 the single split. The lift is what is compared.
 
+**The intervals.** The 191 upgrades come from 91 packages. Upgrades of
+the same package are not fully independent, so an interval drawn from
+whole upgrades may be a little too narrow. The write-up says so in one
+sentence. The method stays as it is written in 50.3.
+
 ### 50.6 What else is known before the opening
 
 - **The set was not unseen from the start.** The features, the stopping
@@ -16241,8 +16246,11 @@ the single split. The lift is what is compared.
 - **The published data file has these rows.** Since 20 October it holds
   them with their counts and with path length's scores, because the site
   and the tool need them. So the main figure could be computed from a
-  public file. The pipeline side has not done that, and the API side
-  says the same for itself by approving this section.
+  public file. The pipeline side has not done that. The API side does
+  not recall doing it, and found no trace of it in its commits and in
+  the working sessions it still has, but cannot rule it out. That path
+  length ships was decided in October on the older releases alone, and
+  the figures and the code were fixed here before the opening.
 - **39 rows of the set are known to be wrong.** They are 39 of the 116
   rows of 45.9, of packages that were compared by a folder that is not
   the package. None of them has a user, so they count as unused. They
@@ -16292,3 +16300,18 @@ is the file of 36.2, on which the figures of the older releases were
 measured. There is no `data/holdout_ledger.csv`: the set has not been
 opened. A copy of the frozen files is kept in a second place, and these
 sums tell whether it is the same.
+
+### 50.9 What the review changed (31 Dec)
+
+The API side read this section on 31 Dec, as it stood at 60e6e9d, and
+agreed with all of it except one sentence. Two things were changed
+before its approval, and nothing else.
+
+- **50.6, the point on the published data file.** It ended: "The
+  pipeline side has not done that, and the API side says the same for
+  itself by approving this section." The API side cannot say that with
+  certainty. The point now says what each side can say, in the words
+  that the API side proposed.
+- **50.5, the intervals.** The paragraph on the 91 packages was added.
+  The API side suggested it for the write-up. It is written down here,
+  so that it is fixed before the opening like the rest.
