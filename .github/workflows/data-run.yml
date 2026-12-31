@@ -1,7 +1,8 @@
 name: Data run
 
-# The catch-up run: the ingest, its check, the usage scan, and the SQL the
-# database owner runs by hand. THIS JOB NEVER SEES A SECRET. It downloads and
+# The catch-up run: the ingest, its check, the usage scan, the next data
+# file, and the SQL the database owner runs by hand. THIS JOB NEVER SEES A
+# SECRET. It downloads and
 # unpacks 500 foreign source archives, and 1,500 more for the scan, so there
 # is nothing here for it to take: no environment, no DATABASE_URL, and the
 # checkout keeps no credentials. The load is .github/workflows/data-load.yml,
