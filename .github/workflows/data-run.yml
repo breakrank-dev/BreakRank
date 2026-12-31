@@ -2,11 +2,11 @@ name: Data run
 
 # The catch-up run: the ingest, its check, the usage scan, the next data
 # file, and the SQL the database owner runs by hand. THIS JOB NEVER SEES A
-# SECRET. It downloads and
-# unpacks 500 foreign source archives, and 1,500 more for the scan, so there
-# is nothing here for it to take: no environment, no DATABASE_URL, and the
-# checkout keeps no credentials. The load is .github/workflows/data-load.yml,
-# which is started by hand with the run ID this one prints.
+# SECRET. It downloads and unpacks 500 foreign source archives, and 1,500
+# more for the scan, so there is nothing here for it to take: no
+# environment, no DATABASE_URL, and the checkout keeps no credentials. The
+# load is .github/workflows/data-load.yml, which is started by hand with the
+# run ID this one prints.
 
 on:
   workflow_dispatch:
@@ -300,8 +300,10 @@ jobs:
           # not made for a trial (the step above says so), so say which of
           # the three it is and never leave the question open.
           new_file = data / "next" / "breakrank.sqlite"
+          asked = os.environ.get("PACKAGES", "")
+          trial = asked.isdigit() and int(asked) < len(listed)   # the step's
           out += ["### The next data file", ""]
-          if len(done) < len(listed):
+          if trial:
               out += ["- **not made**: a trial. The file is made for the "
                       "whole list only", ""]
           elif new_file.is_file():
