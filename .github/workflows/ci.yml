@@ -50,3 +50,75 @@ jobs:
 
       - name: Run tests
         run: python -m pytest
+
+  # The pipeline's own test scripts. They are not pytest files — pytest.ini
+  # has testpaths = tests, so `python -m pytest` never collects them — and
+  # they are run one at a time, as the other machine runs them.
+  #
+  # NO DATABASE AND NO SECRET. These eight build their own small datasets in
+  # temp folders, stand in for PyPI and for the pool of processes, and ask
+  # nothing of the network (NOTES §46.8). So this job has no services, no
+  # DATABASE_URL and no environment: the catch-up run and both of its checks
+  # are covered without anything to reach a real table with.
+  #
+  # The eight are the catch-up run, its two checks, the scan and the loader.
+  # The repository's other test scripts are left out for now: test_eval_run.py
+  # has a failing check about the interpreter it runs on, on main as on any
+  # branch, and test_ship.py and test_stories.py fit LightGBM and need a
+  # machine to themselves — beside another such test one took eight minutes
+  # where it takes seventeen seconds.
+  pipeline:
+    runs-on: ubuntu-latest
+    # About 90 seconds of checks on the machine they were measured on, plus
+    # the install. The limit is for a run that hangs, not for a slow one.
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          # Exactly 3.12, as the ingest and the data file require.
+          python-version: "3.12"
+          # No pip cache here either, so that this job and the two data
+          # workflows install the same way: nothing they build is carried
+          # between a job that unpacks foreign archives and one with a secret.
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run the pipeline's test scripts
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          # Every script runs, whichever fails: one red script must not hide
+          # the state of the other seven. The names that failed are printed
+          # together at the end, and the job fails on them.
+          scripts="
+            scripts/test_ingest_fields.py
+            scripts/test_ingest_held.py
+            scripts/test_ingest_run.py
+            scripts/test_ingest_wheel.py
+            scripts/test_check_run.py
+            scripts/test_check_table.py
+            scripts/test_db_loader.py
+            scripts/test_usage_scan.py
+          "
+          failed=""
+          for s in $scripts; do
+            echo "::group::$s"
+            start=$SECONDS
+            if python -B "$s"; then
+              echo "--- $s passed in $((SECONDS - start))s"
+            else
+              echo "--- $s FAILED in $((SECONDS - start))s"
+              failed="$failed $s"
+            fi
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "failed:$failed"
+            exit 1
+          fi
+          echo "all eight passed"
+        shell: bash
