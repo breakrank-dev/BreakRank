@@ -16037,3 +16037,229 @@ by that machine's clock.
 
 macOS 27.3.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
 database was used, and no ingest was run on that machine.
+
+## 50. The sealed releases: the figures, the code, and what is said for each outcome, written before they are opened (31 Dec)
+
+The releases from 28 July 2026 on have been held back since September
+(22). They are opened once, on 14 or 15 January 2027, for the write-up
+of the results. Both sides agreed on 30 December how: which figures are
+computed, and with which code, is written down first; the API side
+approves it; then the set is opened; and nothing in the ranking is
+changed afterwards. This section is what is written down.
+
+### 50.1 The set
+
+| | |
+|---|---|
+| rule | an upgrade belongs to it when its newer version came out on or after 28 July 2026 (`ml/holdout.py`) |
+| size | 4,873 rows in 191 upgrades of 91 packages, released 28 July to 19 September 2026 |
+| fingerprint of the upgrades | 9b524ece19cf (33.3) |
+| label | `label_alias`: at least one of the scanned packages uses the name, by any of its import paths |
+| rows with the label | 263, a share of 0.054 |
+| upgrades that count for precision@10 | 19: more than 10 rows, and at least one of them used |
+| upgrades that count for nDCG@20 | 13: more than 20 rows, and at least one of them used |
+
+On 26 September 351 upgrades were sealed. 160 of them had nothing in
+them but a version string, and went when such rows were taken out
+(33.2). The script will say so. The counts of used rows and of upgrades
+are those of October (33.2, 33.3). For this section three things were
+counted on the published data file, which has these rows too (4,872, as
+two of them share a key): the packages and the dates, from names and
+dates alone, and the gaps in the labels (50.4). Nothing in the set was
+ranked or scored.
+
+### 50.2 The code
+
+On the first machine, where the files are, from the repository root, at
+a commit of main:
+
+    .venv/bin/python ml/model/final_eval.py --unseal --label label_alias
+
+Everything else keeps its default: the LambdaRank model on 17 features,
+taught with used and not used, its setting and its number of trees
+chosen by cross-validation on the older releases. The script fits it on
+the 16,580 rows released before the set, scores the set once, and writes
+a line to `data/holdout_ledger.csv` before it shows a figure.
+
+These eight files make the figures, and no other code of the repository:
+
+| file | id in git today |
+|---|---|
+| ml/contract.py | 42e54c4 |
+| ml/features/build.py | 6e50ffa |
+| ml/holdout.py | d690d9c |
+| ml/model/baselines.py | 9e6bfc9 |
+| ml/model/final_eval.py | 1b0ee70 |
+| ml/model/metrics.py | 4157058 |
+| ml/model/ship.py | e9b3857 |
+| ml/model/train.py | 6786db5 |
+
+None of them is changed before the opening. If one has to be, this
+section is corrected first and approved again. Path length, the rule
+that ships, has nothing fitted in it. The model and the logistic
+regression are fitted again on the day, so their figures depend on the
+versions of the libraries too, and these stay as they are until then. On
+the day, before the command, the ids are compared with this table, and
+the data files and the versions with 50.8.
+
+### 50.3 The figures, in this order
+
+1. **Path length, the rule that ships**: PR-AUC; its lift over
+   popularity, which is its PR-AUC divided by popularity's;
+   precision@10; nDCG@20. Each with a 95% interval.
+2. **What it is held against**: the share of used rows (the floor),
+   popularity with its interval, the kind of change, the version number,
+   no order at all, and the logistic regression. PR-AUC only.
+3. **The model, which was tried**: the same four figures with their
+   intervals, its lift over path length with its interval, and nDCG@20
+   once more with a higher gain for names that more packages use.
+
+**The main figure is path length's lift over popularity.**
+
+Every figure is the average over all orders of tied scores (36.3). An
+interval is the middle 95% of 2,000 draws of the 191 upgrades: whole
+upgrades are drawn, with replacement, and nothing is fitted again. The
+script also prints the PR-AUC of path length and of the model as
+multiples of the floor, and whether the model is above the version
+number. No other figure is computed from the set, none for a part of it,
+and none with another label. Accuracy is not reported.
+
+### 50.4 The gaps in the labels, counted exactly (31 Dec)
+
+46.7 named three reasons for which the labels of the frozen data miss
+users, 78 rows, and said "up to", because a package can have begun to
+use a name since September. This was now looked at row by row. The scan
+of December (46) says which packages use a name today. Those of them
+that were on September's list of 1,500 were read again, in the version
+they had on 3 September: 89 packages. With 6 September in its place the
+counts are the same.
+
+| rows without a count that have a user in December | older releases | sealed releases |
+|---|---|---|
+| all of them | 168 | 58 |
+| no user in September | 37 | 50 |
+| the user was not on September's list | 7 | 5 |
+| cannot be said: the user had no source archive then | 1 | 0 |
+| **had a user in September, and the scan missed it** | **123** | **3** |
+
+| why the scan missed it | older releases | sealed releases |
+|---|---|---|
+| one too deep file lost the user's whole package (46.1) | 50 | 0 |
+| the user's package was lost for another reason | 44 | 0 |
+| the name of the module was not followed (45.8) | 22 | 0 |
+| the two packages share a top folder (46.1) | 7 | 3 |
+
+No row is left without a reason. 43 of the 44 are parameters of four
+methods in pandas 3.0.0: `DataFrame.to_html`, `to_string` and `to_dict`,
+and `Series.to_dict`. pyspark 4.2.0 names all four, in
+`pyspark/pandas/frame.py` and `series.py`, and it is on the first
+machine's list of the 92 packages that September's scan lost.
+
+605 rows of the older releases have the label, so with the 123 it would
+be 728: one used row in six is missing there. Counted by names and not
+by rows, it is 73 beside 450. In the sealed set it is 3 beside 263,
+about one in ninety. For the sealed rows only labels were counted, which
+`ml/holdout.py` allows. A user that was there in September and is gone
+in December is not found in this way.
+
+**What this does to the older figures.** Path length's lift over
+popularity was computed again at the thirteen dates of 36.4, from the
+published data file and for the older releases only, with the labels as
+they are and with the 123 rows counted as used:
+
+| path length against popularity, older releases | labels as they are | with the 123 |
+|---|---|---|
+| lift at the thirteen dates | 2.53x to 4.82x | 2.42x to 4.19x |
+| its median | 4.05x | 3.58x |
+| dates at which the rule is ahead | 13 of 13 | 13 of 13 |
+| dates at which the whole 95% interval is above 1 | 13 of 13 | 13 of 13 |
+| lift at the single split of 5 April | 2.56x | 2.46x |
+
+The first column repeats 36.4 to the digit. **So the range that the
+README gives is too high**, mostly because of pandas 3.0.0, and the rule
+is ahead at every date all the same. The README, docs/design.md and the
+website's sentence get the second column before the set is opened, so
+that the correction does not depend on the result. The model was not
+measured again: its features are only in the frozen files.
+
+The frozen files stay as they are (45.9), the sealed ones too, and the
+final figures are computed with the labels as they are. The sealed
+releases have hardly any of the gaps, so their figure is held against
+the second column. The model is fitted on the older labels with their
+gaps, and path length is not fitted at all. This is said wherever the
+two are compared.
+
+### 50.5 What is said for each outcome
+
+**The main figure.** On the older releases path length's lift over
+popularity was 2.42x to 4.19x at thirteen cut dates, with a median of
+3.58x (50.4).
+
+| the 95% interval of the lift on the sealed releases | what the write-up and the README say |
+|---|---|
+| all of it above 1 | The rule ranks better than popularity on releases that no decision since September had seen. |
+| 1 inside it | The sealed releases do not settle whether the rule ranks better than popularity. The figure is given with its interval, beside the older ones. |
+| all of it below 1 | Popularity ranks better on the sealed releases. This is said first, before the older figures. |
+
+If the lift is below 2.42x or above 4.19x, they also say that it lies
+outside what the older releases gave, and on which side.
+
+**The model against path length.** On the older releases, at the single
+split of 5 April, the model's PR-AUC was 1.09x path length's, with an
+interval from 0.78x to 1.74x (36.4). If 1 is inside the interval again,
+the write-up says the same as then: the model is not shown to be better.
+If all of it is above 1, it says that the model ranked better here, and
+that this is a reason for a new comparison on newer releases and not for
+shipping the model after one look. If all of it is below 1, it says that
+the rule ranked better.
+
+**precision@10 and nDCG@20** are given with their number of upgrades, 19
+and 13. That is few, and no claim rests on them alone.
+
+**PR-AUC by itself is not compared with that of the older releases.** It
+grows with the share of used rows, which is 0.054 here and was 0.079 at
+the single split. The lift is what is compared.
+
+### 50.6 What else is known before the opening
+
+- **The set was not unseen from the start.** The features, the stopping
+  rule and the shortlist of labels were chosen before 26 September, when
+  these rows still lay in ordinary test halves. That path length ships
+  was decided in October, on the older releases alone (36.2). So the
+  write-up says "untouched by every decision since the freeze" and not
+  "never seen", as `ml/holdout.py` asks.
+- **114 of the 263 used rows come from one week**, 28 July to 3 August
+  (22.2). PR-AUC leans on that week. precision@10 and nDCG@20 lean on it
+  much less, because every upgrade counts once there.
+- **In that week popularity did unusually well.** Its scores were seen
+  once after the freeze, in a run with the model, the label and the
+  version strings of that time (22.4). The lift over popularity was
+  0.36x to 0.49x lower with that week than without it. So a lift below
+  that of the older releases would have one reason that is known today.
+  It is named as a possible reason and is not used to correct the
+  figure.
+- **The published data file has these rows.** Since 20 October it holds
+  them with their counts and with path length's scores, because the site
+  and the tool need them. So the main figure could be computed from a
+  public file. The pipeline side has not done that, and the API side
+  says the same for itself by approving this section.
+- **39 rows of the set are known to be wrong.** They are 39 of the 116
+  rows of 45.9, of packages that were compared by a folder that is not
+  the package. None of them has a user, so they count as unused. They
+  stay in, as agreed on 29 December.
+
+### 50.7 After the opening
+
+- What the script prints goes into this notebook as it is, all of it,
+  whatever it says. The README and docs/design.md get the main figure
+  with its interval, and lose the word "unseen" for these releases. The
+  website's sentence on the ranking is changed too if it no longer
+  holds.
+- Nothing in the ranking changes because of the result. The next version
+  ships path length in any case. A later change of the ranking needs
+  releases newer than these for its own last test.
+- If the script stops with an error before it shows a figure, the error
+  is mended and the script runs once more. If the ledger has a line by
+  then, that takes `--again` with the reason, and both lines stay.
+- Any later look, for whatever reason, is made with `--again` too, and
+  is called a second look wherever it is quoted.
