@@ -15493,3 +15493,153 @@ For 46.7 the list of failures of September's scan was read, which is on
 this machine only (`data/usage_failures.csv`, 92 packages). It has a
 RecursionError for: asttokens, basedpyright, executing, sympy.
 That is 49 of the 49 rows named there.
+
+## 47. The next data file, and how the tool gets it (30 Dec)
+
+After a load the site has the new data. `breakrank-fix`, the bot and the
+next run of the ingest do not: they read the data file, and that one was
+made on 20 Oct from the files of one run (38.13). This part makes the
+next data file after every run, and lets the tool, the bot and the next
+run fetch it. Nothing is published yet. The first file comes with the
+catch-up.
+
+### 47.1 How the next file is made
+
+`scripts/next_bundle.py` makes it from the data file a run started from
+and the files of that run. A held release that the run left alone is as
+the older file has it. One that both have is what the run found, with
+the loader's one exception: a release held as analysis_failed in which
+nothing changed stays so until it is reviewed (rule C). A run that
+`check_run.py` would stop makes no data file.
+
+44.15 and 45.9 say that the file will be built from the table. It is
+made from the files, for three reasons. It needs no secret, so the job
+that has the database's does not make what is published. The table lacks
+the export paths of the 17 releases that are kept as held. And reading
+the table is not free (47.3). What was wanted from the table is that the
+two say the same, and that is checked instead: after the load,
+`check_table.py --no-run` holds the table to the new file, every row and
+every release, before the file is published.
+
+Tried with the run of 45.4, the counts of 46.4 and the PostgreSQL 16 of
+46.5: 58,319 changes, 6,597 releases, 500 packages, made in 11 seconds.
+All 58,319 rows are in the table and the same, with their counts and
+their scores. Two releases differ, and may: annotated-doc 0.0.1 and
+pure-eval 0.0.1 have a verdict in the table from an earlier run's window
+(rule B).
+
+**The counts of a night's new rows.** A scan is made with a catch-up and
+not every night, and a new release brings names that no row had before.
+So the data file has a fourth table, `usage`, with the count of every
+name the scan found in use, 31,844 of them. The next file takes its
+counts from there when its run has no scan of its own, and gives them
+on.
+
+### 47.2 Long values are shortened
+
+44.15 measured what the file would weigh: 110 MB, more than GitHub takes
+into a repository, and most of it in a few rows. 2,535 changed attribute
+values of more than 1,000 characters have 86% of the text of all
+messages, and seven rows of ghapi alone 19 of 48 MB. The tool shows 72
+characters of a value.
+
+Such a message is now 1,000 characters long: its beginning, how many
+characters there are, and the sha256 of all of it. Two messages are the
+same exactly when the shortened ones are, so the checks lose nothing.
+The two values are cut to 200. **A changed default is never shortened**,
+as `breakrank-fix` writes it into a project's code. The table keeps
+everything in full.
+
+| | today's file | the new one in full | the new one |
+|---|---|---|---|
+| changes | 21,452 | 58,323 | 58,319 |
+| size | 28.6 MB | 109.7 MB | 30.9 MB |
+| packed | 3.2 MB | 13.3 MB | 4.2 MB |
+
+An older file is read as if it had been made like this, so a run that
+starts from today's compares the same things.
+
+### 47.3 What the checks read
+
+Neon's free plan stops a project for the rest of the month once its
+database has sent 5 GB, and the site stops with it. `check_table.py`
+reads every row. Counted by a relay before the database, that was 70.7
+MB each time. Now the database shortens the long values before it sends
+them (`SHORT_DETAIL`), and it is 31.4 MB. On 2,753 messages of more than
+900 characters the database and the tool's own function gave the same.
+
+A night with both checks and the load sends 72 MB, so a month 2.2 GB.
+With 1,000 packages it would be about twice that, close to the limit:
+then the nightly check has to read less.
+
+### 47.4 How it gets to the tool
+
+`next_bundle.py` also packs the file, under a name with its date and
+time, and writes `latest.json`: which file is the newest, how long it
+is, and its sha256. The workflow is the API side's. The proposal to it:
+one release on GitHub that stays, with the tag `data`, not marked as the
+latest version. Each new file is added there, and only `latest.json` is
+replaced.
+
+`breakrank-fix --update` fetches `latest.json` and the file it names
+into the user's cache folder. From then on the tool reads the newer of
+that file and its own. It is the only option that uses the network, and
+nothing about the project is sent. The new file is put in place whole,
+and only when it is, byte for byte, the one `latest.json` names and the
+tool can read it. Else the older one stays, and the exit code is 2. The
+bot asks for the newest data at the start of each run and goes on with
+its own when it cannot be had. The next run of the ingest gets the file
+with `python -m fixer.update held.sqlite`, which needs nothing but the
+standard library and `packaging`.
+
+### 47.5 A night, tried
+
+A `--new-only` run started from the new file on 30 Dec, 500 packages in
+2 minutes 46 seconds, two workers on two cores. 54 releases had come
+out, with 160 changes. `check_run.py`, the next file, `check_table.py`,
+the load as the load role and `check_table.py --no-run` followed one
+another, all with exit code 0. For a night in which nothing came out no
+file is made.
+
+### 47.6 The tests
+
+`scripts/test_next_bundle.py` is new, with 51 checks: the six packages
+of `test_check_run.py` through a catch-up and a night, what is refused,
+the table after the load, and the fetch, with a stand-in for GitHub that
+cuts files off, changes them, breaks off and fails. The fetch was tried
+here with a real web server too. 56 conditions were broken one at a
+time. A test noticed each. Two had gone unnoticed at first, a failed
+release that has been reviewed and the file that is read again after it
+was written, and got a check.
+
+### 47.7 What is left open
+
+- **The data file in the repository is still the one of 20 Oct.** The
+  first new one is small enough to take its place. That is a step of its
+  own after the load, with the README's figures, and before the next
+  version is tagged.
+- **The packages of the scan** go to the release with the file, as
+  `usage-packages-<day>.csv`. The artifact of a workflow is deleted
+  after 90 days.
+- **numpy has no verdicts**: griffe stops with a CyclicAliasError on
+  every pair of its releases, 2.6.0 of 28 Dec too. This is as it was.
+
+### 47.8 The checks on the first machine (30 Dec)
+
+The eight test scripts were run once each on the first machine on
+30 Dec, in the foreground, from the repository root, at 4b145d8, the
+second commit of this branch, each with `PYTHONDONTWRITEBYTECODE=1
+.venv/bin/python -B` and the script's name. The last ended at 13:15 IST
+by that machine's clock.
+
+- scripts/test_next_bundle.py: 51 checks of 51 in 4.1 seconds.
+- scripts/test_fixer_bundle.py: 50 checks of 50 in 0.7 seconds.
+- scripts/test_fixer_locate.py: 75 checks of 75 in 2.0 seconds.
+- scripts/test_fixer_rewrite.py: 70 checks of 70 in 2.2 seconds.
+- scripts/test_check_run.py: 59 checks of 59 in 10.8 seconds.
+- scripts/test_check_table.py: 49 checks of 49 in 2.7 seconds.
+- scripts/test_ingest_held.py: 156 checks of 156 in 37.8 seconds.
+- scripts/test_usage_scan.py: 25 checks of 25 in 1.8 seconds.
+
+macOS 27.3.1, Python 3.12.16 in .venv, griffe 2.3.0, pandas 3.0.5. No
+database was used, and no ingest was run on that machine.

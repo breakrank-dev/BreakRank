@@ -550,7 +550,7 @@ class Engine:
         return self.conn
 
 
-def run_command(held_path, folder, table, lists=0):
+def run_command(held_path, folder, table, lists=0, options=()):
     """The command on a run's folder, with `table` for the database:
     (exit code, what was printed, the connection)."""
     caps = {"version_from": True, "sub_target": True, "inherited_by": True,
@@ -560,7 +560,7 @@ def run_command(held_path, folder, table, lists=0):
     db.connect = lambda: Engine(conn)
     db.check_schema = lambda c, lossy: caps
     sys.argv = ["check_table.py", "--out", str(folder), "--held",
-                str(held_path)]
+                str(held_path), *options]
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out):

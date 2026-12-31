@@ -29,6 +29,11 @@ are; public_depth and alias_user_count as ml/features/labels.py computes
 them (the most over the symbol and its export paths: the label's count,
 and what the report calls "used by"); user_count as the site's
 usage_index joins it, by the exact symbol.
+
+ONE RUN'S FILES ALONE. The files of a run that started from a published
+data file have no rows for the releases that run left as they were. The
+next data file is made from both, by scripts/next_bundle.py, with the
+functions here.
 """
 
 import argparse
@@ -45,7 +50,7 @@ import pandas as pd
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from fixer.bundle import (DEFAULT_PATH, SCHEMA, SCHEMA_VERSION,  # noqa: E402
-                          split_change)
+                          short_message, short_value, split_change)
 from ml.db import (CHANGES, FIXTURE_PACKAGE, GRIFFE_LOCATION,  # noqa: E402
                    PACKAGES, RELEASES, USAGE, UNKNOWN, _text,
                    breakage_rows, load_frames, load_releases, not_a_change,
@@ -60,6 +65,14 @@ def public_depth(module_depth, export_paths) -> int:
     (ml/features/labels.py)."""
     paths = [p for p in str(export_paths or "").split(";") if p]
     return int(min([int(module_depth)] + [p.count(".") for p in paths]))
+
+
+def used_by(symbol: str, export_paths: str, counts: dict) -> tuple[int, int]:
+    """The two counts of a row: of the exact symbol, and the most over it
+    and its export paths."""
+    exact = int(counts.get(symbol, 0))
+    return exact, max([exact] + [int(counts.get(p, 0))
+                                 for p in export_paths.split(";") if p])
 
 
 def change_records(kept: pd.DataFrame, rels: dict, usage: pd.DataFrame
@@ -82,16 +95,16 @@ def change_records(kept: pd.DataFrame, rels: dict, usage: pd.DataFrame
                   if str(r.kind) in ("PARAMETER_CHANGED_DEFAULT",
                                      "ATTRIBUTE_CHANGED_VALUE") else None)
         exports = _text(r, "export_paths")
-        exact = int(counts.get(r.symbol, 0))
-        alias = max([exact] + [int(counts.get(p, 0))
-                               for p in exports.split(";") if p])
+        exact, alias = used_by(r.symbol, exports, counts)
+        kind = str(r.kind)
+        old, new = values or (None, None)
         out.append({
             "package": r.package, "version_from": str(r.version_from),
             "version_to": str(r.version_to), "symbol": r.symbol,
-            "export_paths": exports, "kind": str(r.kind), "sub_target": sub,
-            "message": message,
-            "old_value": values[0] if values else None,
-            "new_value": values[1] if values else None,
+            "export_paths": exports, "kind": kind, "sub_target": sub,
+            "message": short_message(kind, message),
+            "old_value": short_value(kind, old),
+            "new_value": short_value(kind, new),
             "is_private": int(bool(r.is_private)),
             "module_depth": int(r.module_depth),
             "public_depth": public_depth(r.module_depth, exports),
@@ -132,14 +145,24 @@ def plan(changes, usage, packages, releases) -> dict:
             "report": report}
 
 
+def counts_in(usage: pd.DataFrame) -> dict[str, int]:
+    """usage.csv as {name: count}, the names somebody uses."""
+    last = usage.drop_duplicates("symbol", keep="last")
+    return {str(s): int(n) for s, n in
+            zip(last["symbol"], last["user_count"]) if n > 0}
+
+
 def sha256(path: pathlib.Path) -> str:
     if not path.exists():
         return ""
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def write(out: pathlib.Path, p: dict, sources: dict) -> None:
-    """One SQLite file, written beside `out` and moved into place whole."""
+def write(out: pathlib.Path, p: dict, sources: dict,
+          usage: dict | None = None, more: dict | None = None) -> None:
+    """One SQLite file, written beside `out` and moved into place whole.
+    `usage` is {name: how many packages use it}, `more` goes into the
+    manifest."""
     tmp = out.with_suffix(out.suffix + ".tmp")
     if tmp.exists():
         tmp.unlink()
@@ -163,6 +186,8 @@ def write(out: pathlib.Path, p: dict, sources: dict) -> None:
             f"INSERT INTO change ({', '.join(cols)}) VALUES "
             f"({', '.join('?' * len(cols))})",
             [tuple(c[k] for k in cols) for c in p["changes"]])
+        conn.executemany("INSERT INTO usage VALUES (?, ?)",
+                         sorted((usage or {}).items()))
         try:
             griffe_version = importlib.metadata.version("griffe")
         except importlib.metadata.PackageNotFoundError:
@@ -182,6 +207,7 @@ def write(out: pathlib.Path, p: dict, sources: dict) -> None:
         for name, path in sources.items():
             manifest[f"source_{name}"] = str(path)
             manifest[f"sha256_{name}"] = sha256(path)
+        manifest.update(more or {})
         conn.executemany("INSERT INTO manifest VALUES (?, ?)",
                          list(manifest.items()))
         conn.commit()
@@ -201,7 +227,8 @@ def main() -> None:
     releases = load_releases()
     p = plan(changes, usage, packages, releases)
     write(args.out, p, {"changes": CHANGES, "releases": RELEASES,
-                        "usage": USAGE, "packages": PACKAGES})
+                        "usage": USAGE, "packages": PACKAGES},
+          usage=counts_in(usage))
     statuses = pd.Series([r["analysis_status"] for r in p["releases"]]
                          ).value_counts()
     print(f"wrote {args.out}")

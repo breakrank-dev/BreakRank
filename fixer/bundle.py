@@ -6,7 +6,11 @@ own functions, so it counts what the site counts. This module only READS
 it; the standard library's sqlite3 is enough, and nothing here touches the
 network.
 
-Three tables and a manifest:
+The tool carries one such file. A newer one can lie in the user's cache
+folder, where `breakrank-fix --update` puts it (fixer/update.py), and the
+newer of the two is read (Bundle.default).
+
+Four tables and a manifest:
 
   package   name, download_rank
   release   package, version, released_at, analysis_status, n_changes
@@ -19,8 +23,16 @@ Three tables and a manifest:
             over the symbol and its export paths, the label's count, §24;
             "used downstream" means this one), score (path length, the
             ranker that ships, §36)
+  usage     symbol, user_count: every name the usage scan found in use, so
+            that the rows of the next run get their counts too. For
+            scripts/next_bundle.py; the tool does not read it, and files
+            from before January 2027 do not have it
   manifest  key, value: built_at, the source files and their hashes, the
             row counts, the griffe version, the schema version
+
+The words of a changed attribute value are shortened when they are long
+(short_message). A changed default is always there in full, since a pin
+writes it into a project's code.
 
 Version order is packaging's, as the loader's (_version_order): a version
 that does not parse sorts after every one that does, by its text.
@@ -35,9 +47,11 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import hashlib
 import os
 import pathlib
 import sqlite3
+import sys
 
 from packaging.version import InvalidVersion, Version
 
@@ -71,7 +85,35 @@ CREATE TABLE change (
     user_count INTEGER NOT NULL, alias_user_count INTEGER NOT NULL,
     score REAL NOT NULL);
 CREATE INDEX change_release ON change (package, version_to);
+CREATE TABLE usage (symbol TEXT PRIMARY KEY, user_count INTEGER NOT NULL)
+    WITHOUT ROWID;
 """
+
+# The value of an attribute can be a whole table. The message of one row
+# of ghapi, everything in GitHub's API before and after, has 2.8 million
+# characters, and 2,535 of 58,323 rows had 86% of the words (NOTES §47).
+LONG_MESSAGE, LONG_VALUE = 1000, 200
+
+
+def short_message(kind: str, message: str) -> str:
+    """griffe's words, and for a changed attribute value of more than
+    LONG_MESSAGE characters their beginning, how many there are and their
+    sha256, LONG_MESSAGE characters in all. So two messages are the same
+    exactly when these are, and one that was shortened stays as it is."""
+    if kind != "ATTRIBUTE_CHANGED_VALUE" or len(message) <= LONG_MESSAGE:
+        return message
+    digest = hashlib.sha256(message.encode("utf-8")).hexdigest()
+    end = f"... [{len(message)} characters, sha256 {digest}]"
+    return message[:LONG_MESSAGE - len(end)] + end
+
+
+def short_value(kind: str, value: str | None) -> str | None:
+    """One of the two values of a change, for the eye: the beginning of a
+    long attribute value. A changed default stays as it is."""
+    if (kind != "ATTRIBUTE_CHANGED_VALUE" or value is None
+            or len(value) <= LONG_VALUE):
+        return value
+    return value[:LONG_VALUE - 3] + "..."
 
 
 def version_key(v: str):
@@ -183,6 +225,20 @@ class BundleError(Exception):
     """The bundle cannot answer: missing file, unknown package or version."""
 
 
+def fetched_path() -> pathlib.Path:
+    """Where `breakrank-fix --update` puts the newest data file: in the
+    user's cache folder, as the system has it."""
+    home = pathlib.Path.home()
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local"
+    elif sys.platform == "darwin":
+        base = home / "Library" / "Caches"
+    else:
+        named = os.environ.get("XDG_CACHE_HOME", "")
+        base = named if os.path.isabs(named) else home / ".cache"
+    return pathlib.Path(base) / "breakrank" / "breakrank.sqlite"
+
+
 class Bundle:
     """A read-only view of one bundle file."""
 
@@ -205,8 +261,25 @@ class Bundle:
 
     @classmethod
     def default(cls) -> "Bundle":
-        """The bundle inside the tool, or the one $BREAKRANK_BUNDLE names."""
-        return cls(os.environ.get(ENV_VAR) or DEFAULT_PATH)
+        """The one $BREAKRANK_BUNDLE names. Without it the bundle inside
+        the tool, or the one --update has fetched when that was built
+        later. A fetched one that cannot be read is passed over: it is a
+        copy, and the tool does not depend on it."""
+        named = os.environ.get(ENV_VAR)
+        if named:
+            return cls(named)
+        try:
+            fetched = cls(fetched_path())
+        except (BundleError, sqlite3.Error, OSError, RuntimeError):
+            return cls(DEFAULT_PATH)
+        try:
+            own = cls(DEFAULT_PATH)
+        except (BundleError, sqlite3.Error):
+            return fetched
+        later = (fetched.manifest().get("built_at", "")
+                 > own.manifest().get("built_at", ""))
+        (own if later else fetched).close()
+        return fetched if later else own
 
     def close(self) -> None:
         self.conn.close()
@@ -272,7 +345,8 @@ class Bundle:
                     f"and its newest {package} is {newest}. A release it "
                     "does not hold needs the ingest, which fetches the "
                     "source distributions over the network; the tool does "
-                    "not guess.")
+                    "not guess. `breakrank-fix --update` fetches the "
+                    "newest data there is.")
         lo, hi = version_key(frm), version_key(to)
         if not lo < hi:
             raise BundleError(
