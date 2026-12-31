@@ -23,6 +23,14 @@ What is expected:
                 that others may put their modules there. A compiled
                 module is a package's own as well. A package without a
                 wheel is asked by its archive.
+  shared below  (NOTES §48) `cloud.shelf` is shared like `cloud`, one
+  the top       folder down: shelf-one and shelf-two are users of each
+                other's names in it. `plugs` is one package's, and its
+                folder `plugs.ext` is open to others: a name of another
+                module in it is a use. The nearest folder decides. What
+                an __init__.py says is read in the archive that is here,
+                and from the wheel only where the archive has no such
+                file, or one of another size.
   a deep file   A file whose expressions are nested too deep to be walked
                 is skipped, and the package's other files are read.
   what is       the module names of the run's rows, and those of the data
@@ -33,8 +41,8 @@ What is expected:
                 name), the list of the packages with the version of each
                 and what became of it, and usage.json: when the scan was
                 made, from which list, for which rows, what was followed,
-                and how many packages were read, have nothing to read, or
-                could not be had.
+                how many packages were read, have nothing to read, or
+                could not be had, and the sha256 of the counts.
   could not     Tried once more at the end. One of twenty lost is 5% and
   be had        the scan is finished; two are not, the exit code is 1 and
                 usage.json says so. The same command then asks only for
@@ -120,6 +128,23 @@ PYPI = {
                            "from cloud.base import Client\n"}, None),
     "deep": ({"deep/__init__.py": USES_BETA, "deep/table.py": TOO_DEEP},
              {"deep/__init__.py": "", "deep/table.py": ""}),
+    # Its archive has the shelf's __init__.py as it was before the build.
+    "shelf-one": ({"cloud/__init__.py": SHARES,
+                   "cloud/shelf/__init__.py": "# made by the build\n",
+                   "cloud/shelf/one.py": "from cloud.shelf.one import mine\n"
+                   "from cloud.shelf.two import theirs\n"},
+                  {"cloud/__init__.py": SHARES,
+                   "cloud/shelf/__init__.py": SHARES,
+                   "cloud/shelf/one.py": ""}),
+    "shelf-two": ({"cloud/__init__.py": DECLARES,
+                   "cloud/shelf/__init__.py": DECLARES,
+                   "cloud/shelf/two.py": "from cloud.shelf.two import theirs"
+                   "\nfrom cloud.shelf.one import mine\n"}, None),
+    "plugs": ({"plugs/__init__.py": "from plugs import A\n"
+               "from plugs.ext.mine import B\n"
+               "from plugs.ext.store import Store\n"},
+              {"plugs/__init__.py": "", "plugs/ext/__init__.py": SHARES,
+               "plugs/ext/mine.py": ""}),
 }
 # Who uses what. Of its own names nobody.
 USED = {
@@ -132,8 +157,11 @@ USED = {
     "no-wheel": ["beta", "beta.f"],
     "no-wheel-declared": ["cloud.base.Client"],
     "deep": ["beta", "beta.f"],
+    "shelf-one": ["cloud.shelf.two.theirs"],
+    "shelf-two": ["cloud.shelf.one.mine"],
+    "plugs": ["plugs.ext.store.Store"],
 }
-FOLLOWED = {"alpha", "beta", "cloud", "fast", "nowheel"}
+FOLLOWED = {"alpha", "beta", "cloud", "fast", "nowheel", "plugs"}
 CHANGES = "package,symbol\n" + "".join(
     f"{root},{root}.name\n" for root in sorted(FOLLOWED - {"cloud"}))
 HELD = [("cloud-base", "1.1", "cloud.base.Client"),
@@ -141,7 +169,7 @@ HELD = [("cloud-base", "1.1", "cloud.base.Client"),
         ("beta", "1.1", "beta.f"), ("wrong", "1.1", "utils.f")]
 # The verdict that is taken back: what was compared was not the package.
 TAKEN_BACK = {("wrong", "1.1"): "unknown"}
-MORE = [f"more{i:02}" for i in range(8)]
+MORE = [f"more{i:02}" for i in range(5)]
 for one in MORE:
     PYPI[one] = ({f"{one}.py": USES_BETA}, {f"{one}.py": ""})
     USED[one] = ["beta", "beta.f"]
@@ -161,6 +189,7 @@ class Server:
 
     def __init__(self, down=("down",), slow=("slow",)):
         self.asked, self.down, self.slow = [], set(down), set(slow)
+        self.read = []
 
     def list_releases(self, name, last_n):
         self.asked.append(name)
@@ -187,7 +216,14 @@ class Server:
             for place, text in PYPI[wheel["name"]][1].items():
                 z.writestr(place, text)
             z.writestr(f"{wheel['name']}-1.0.dist-info/RECORD", "")
-        return zipfile.ZipFile(held)
+        said = self.read
+
+        class Wheel(zipfile.ZipFile):
+            def read(self, inside, pwd=None):
+                said.append((wheel["name"], inside))
+                return super().read(inside, pwd)
+
+        return Wheel(held)
 
 
 class Here:
@@ -279,7 +315,20 @@ def case_own(tmp):
           [is_own(s, {"a.b", "six"}) for s in
            ("a.b", "a.b.C.m", "a", "a.bc.x", "a.c", "six.moves", "sixth")],
           [True, True, False, False, False, True, False])
-    with served(Server(slow=(), down=())):
+    check("the nearest folder decides: a shared one inside a package, and "
+          "a module of the package's own inside that",
+          [is_own(s, {"a", "a.ext.mine"}, {"a.ext"}) for s in
+           ("a.B", "a.ext.mine.x", "a.ext.other.x", "a.ext", "a.extra")],
+          [True, True, False, False, True])
+    check("an __init__.py says that others may add modules, in one way or "
+          "the other. One that says nothing does not, nor does a long one, "
+          "which is a package's own whatever stands in it",
+          [ru._is_shared(text.encode()) for text in
+           (SHARES, DECLARES, "", "import pkgutil\n",
+            SHARES + "# more\n" * 700)],
+          [True, True, False, False, False])
+    server = Server(slow=(), down=())
+    with served(server):
         got = {name: ru.scan_one(name, FOLLOWED, 20, tmp / "sdists")
                for name in USED}
     check("each package's uses: its own names are none, by what the wheel "
@@ -287,6 +336,10 @@ def case_own(tmp):
           "packages in a shared folder are; without a wheel the archive "
           "says it; a file nested too deep is left out alone",
           got, {name: ("1.0", names) for name, names in USED.items()})
+    check("what an __init__.py says is read from the wheel on PyPI only "
+          "where the archive has no such file, or one of another size",
+          server.read, [("shelf-one", "cloud/shelf/__init__.py"),
+                        ("plugs", "plugs/ext/__init__.py")])
     check("nothing is left of what was unpacked",
           list((tmp / "sdists").iterdir()), [])
 
@@ -308,23 +361,26 @@ def case_files(tmp):
     check("one of twenty could not be had: 5%, and the scan is finished",
           (code, len(ASKED), info["finished_at"] is not None), (0, 20, True))
     check("usage.json: from which list, for which rows, what was followed "
-          "(the run's names and those of the data file) and what came of "
-          "it",
+          "(the run's names and those of the data file), what came of it, "
+          "and the sha256 of the counts",
           {k: v for k, v in info.items() if k not in ("begun_at",
                                                       "finished_at")},
           {"packages": 20, "list_of": "2026-12-01",
            "changes_sha256": hashlib.sha256(CHANGES.encode()).hexdigest(),
            "held_sha256": held, "followed": sorted(FOLLOWED),
-           "scanned": 18, "nothing_to_read": 1, "not_had": ["down"]})
+           "scanned": 18, "nothing_to_read": 1, "not_had": ["down"],
+           "usage_sha256": hashlib.sha256(
+               (out / "usage.csv").read_bytes()).hexdigest()})
     check("and when it was made",
           [len(info[k]) == 20 and info[k][4::3] == "--T::Z"
            for k in ("begun_at", "finished_at")], [True, True])
     check("the counts: a package once for each name it uses, the most used "
           "first and by name where the count is the same",
           lines(out / "usage.csv"),
-          ["symbol,user_count", "beta,13", "beta.f,12",
+          ["symbol,user_count", "beta,10", "beta.f,9",
            "cloud.base.Client,3", "alpha,1", "alpha.start,1", "beta.g,1",
-           "beta.h,1", "cloud.deep.io.read,1"])
+           "beta.h,1", "cloud.deep.io.read,1", "cloud.shelf.one.mine,1",
+           "cloud.shelf.two.theirs,1", "plugs.ext.store.Store,1"])
     listed = packages(out)
     check("the list of the packages: every one that was asked for, by "
           "rank, with the version that was read and how many names it "
@@ -395,7 +451,7 @@ def case_lost(tmp):
            "alpha,1.0,3,read,", "gone,,,nothing to read,no sdist releases"))
     check("the counts are those of one scan of all",
           lines(out / "usage.csv")[1:5],
-          ["beta,14", "beta.f,12", "cloud.base.Client,3", "beta.h,2"])
+          ["beta,11", "beta.f,9", "cloud.base.Client,3", "beta.h,2"])
 
 
 def case_rows(tmp):

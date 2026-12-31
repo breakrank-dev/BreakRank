@@ -126,11 +126,20 @@ def modules_at(places) -> set[str]:
     return out
 
 
-def is_own(symbol: str, own: set[str]) -> bool:
-    """Does `symbol` lie in one of the modules `own`?"""
+def is_own(symbol: str, own: set[str], shared=frozenset()) -> bool:
+    """Does `symbol` lie in one of the modules `own`? `shared` are folders
+    in which other packages have modules too. The nearest of the two that
+    the name lies in decides: `azure.eventhub.extensions.other.Store` lies
+    in `azure.eventhub`, which is own, but nearer in the shared folder
+    `azure.eventhub.extensions`, so it is another package's (NOTES §48)."""
     parts = symbol.split(".")
-    return any(".".join(parts[:n]) in own
-               for n in range(1, len(parts) + 1))
+    for n in range(len(parts), 0, -1):
+        place = ".".join(parts[:n])
+        if place in shared:
+            return False
+        if place in own:
+            return True
+    return False
 
 
 if __name__ == "__main__":

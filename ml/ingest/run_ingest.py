@@ -244,11 +244,15 @@ CHANGE_COLS = [
     # moved_to: where a removed name seems to have gone, OBJECT_REMOVED
     # only, and only for a name code imports of which there was one and
     # there is one, under the same top-level module (the rule is
-    # api_extract.moved_to_of). A guess from names: the loader does not
-    # send it to the table until a sample has been read by hand.
+    # api_extract.moved_to_of). A guess from names.
     "old_position",
     "new_position",
     "moved_to",
+    # Added 30 Dec 2026 (NOTES §48). Is the name declared at moved_to
+    # word for word as it was, in more than one line
+    # (api_extract.same_definition)? True or False beside a moved_to,
+    # empty without one. The loader sends a moved_to only with a True.
+    "moved_to_same_text",
 ]
 # Maps one-to-one onto the API's `package` table.
 # not_picked_up (28 Dec 2026): the releases that came out since the

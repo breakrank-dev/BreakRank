@@ -28,7 +28,8 @@ What is expected was written down first:
                 counts come from the list in the file it started from.
                 When nothing came out, no file is made.
   refused       A run that check_run.py stops, a scan that is not finished
-                or was made for other rows, no counts at all, the folder
+                or was made for other rows, counts that are not the file
+                the scan wrote, no counts at all, the folder
                 with the frozen data: no data file, and nothing written.
   the table     The table as a load leaves it holds the new file. With one
                 row changed it does not, and the file is not published.
@@ -167,12 +168,15 @@ USED = {"boto3.gone": 3, "idna.gone": 2, "urllib3.gone": 5, "idna.keep": 7,
 def scan(files, used=None, **more):
     """The files of a usage scan of the run's rows."""
     rows = files.changes.read_bytes()
+    counts = "symbol,user_count\n" + "".join(
+        f"{s},{n}\n" for s, n in (used or USED).items())
     said = {"finished_at": "2027-01-05T03:00:00Z", "list_of": "2027-01-01",
             "packages": 1500, "scanned": 1465,
-            "changes_sha256": hashlib.sha256(rows).hexdigest(), **more}
+            "changes_sha256": hashlib.sha256(rows).hexdigest(),
+            "usage_sha256": hashlib.sha256(counts.encode()).hexdigest(),
+            **more}
     (files.out / "usage.json").write_text(json.dumps(said))
-    (files.out / "usage.csv").write_text("symbol,user_count\n" + "".join(
-        f"{s},{n}\n" for s, n in (used or USED).items()))
+    (files.out / "usage.csv").write_text(counts)
     (files.out / "usage_packages.csv").write_text("rank,package\n1,boto3\n")
 
 
@@ -343,10 +347,19 @@ def case_refused(tmp, held_path, held, good):
     first = tried(files)
     scan(files, changes_sha256="0" * 64)
     second = tried(files)
+    scan(files)
+    counts = files.out / "usage.csv"
+    counts.write_bytes(counts.read_bytes()[:-20])
+    cut = tried(files)
+    counts.unlink()
+    gone = tried(files)
     check("a scan that is not finished, and one that was made for other "
-          "rows",
-          ("is not finished" in first[0], "for other rows" in second[0],
-           first[1], second[1]), (True, True, False, False))
+          "rows; counts that were cut off, and none",
+          (["is not finished" in first[0], "for other rows" in second[0],
+            *("is not the file the usage scan wrote" in c
+              for c, _ in (cut, gone))],
+           [there for _, there in (first, second, cut, gone)]),
+          ([True] * 4, [False] * 4))
     scan(files)
     real = bb.write
     bb.write = lambda out, plan, *a, **k: real(
