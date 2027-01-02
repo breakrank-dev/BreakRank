@@ -75,7 +75,7 @@ the final evaluation.
 | Offline dataset | 21,452 changes in 3,204 releases of 351 packages |
 | Usage index | 39,154 names from about 1,500 packages |
 | Live database (as of 18 Oct 2026) | 25,490 changes; 3,851 releases held |
-| Shipped rule against the popularity baseline | Ahead at 13 of 13 cut dates, by 2.53× to 4.82× (median 4.05×) |
+| Shipped rule against the popularity baseline | Ahead at 13 of 13 cut dates, by 2.42× to 4.19× (median 3.58×) |
 | Learned LambdaRank model (17 features) against the rule | PR-AUC 0.289 against 0.265; ahead at 4 of 7 dates; the pre-set bar (6 of 7 dates and 1.25×) was not met |
 | Boosted trees against logistic regression | Median 1.2499×, against a pre-set bar of 1.25× |
 | Fixer, locating uses (10 projects) | 230 of 230 calls read by hand named the right library function |
@@ -184,6 +184,11 @@ More in [docs/design.md](docs/design.md) and the [decision log](docs/decisions.m
   newest one in the data, is not analysed: pydantic 1.10.27 came out when
   the data already had 2.13.5. The run that updates the data lists them; on
   28 December 2026 there were 68, of 13 of the 500 packages.
+- The usage labels of the releases before 28 July 2026 have gaps: 123
+  changes had a user in September 2026 that the scan of that month did not
+  find, beside 605 that carry the label. The range under Results counts the
+  123 as used. With the labels as they are it is 2.53× to 4.82× (median
+  4.05×), and the rule is ahead at 13 of 13 dates either way (NOTES §50.4).
 - The ranking figures are measured on releases before 28 July 2026. Later
   releases are held back for one final evaluation, so no figure on unseen
   data is given yet.
