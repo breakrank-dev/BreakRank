@@ -1,11 +1,12 @@
 name: Data run
 
-# The catch-up run: the ingest, its check, the usage scan, and the SQL the
-# database owner runs by hand. THIS JOB NEVER SEES A SECRET. It downloads and
-# unpacks 500 foreign source archives, and 1,500 more for the scan, so there
-# is nothing here for it to take: no environment, no DATABASE_URL, and the
-# checkout keeps no credentials. The load is .github/workflows/data-load.yml,
-# which is started by hand with the run ID this one prints.
+# The catch-up run: the ingest, its check, the usage scan, the next data
+# file, and the SQL the database owner runs by hand. THIS JOB NEVER SEES A
+# SECRET. It downloads and unpacks 500 foreign source archives, and 1,500
+# more for the scan, so there is nothing here for it to take: no
+# environment, no DATABASE_URL, and the checkout keeps no credentials. The
+# load is .github/workflows/data-load.yml, which is started by hand with the
+# run ID this one prints.
 
 on:
   workflow_dispatch:
@@ -127,6 +128,25 @@ jobs:
           fi
         shell: bash
 
+      - name: The next data file
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          # Only for the whole list, by the same test the check step above
+          # makes. scripts/next_bundle.py asks scripts/check_run.py's
+          # questions again and has no --partial, so a trial would always
+          # stop there on not_every_package. Nothing here asks a database or
+          # holds a secret: the file is made from the run's own files and the
+          # published one the run started from, and it is written inside
+          # data/, under data/next/, so the artifact keeps its one root.
+          whole=$(grep -cv '^[[:space:]]*#\|^[[:space:]]*$' ml/ingest/top_packages.txt)
+          if [ "$PACKAGES" -lt "$whole" ]; then
+            echo "a run on $PACKAGES of the list's $whole packages: no data file is made, because next_bundle.py judges a run as check_run.py does without --partial and a trial does not pass that"
+          else
+            python scripts/next_bundle.py
+          fi
+        shell: bash
+
       - name: The SQL that takes back the withdrawn verdicts
         run: |
           # Prints a statement and ends: no database is asked and no run is
@@ -148,11 +168,21 @@ jobs:
           # being folders, and run.lock by being neither a csv nor a json.
           # The holdout, the features and the top-list cache are named so the
           # intent is on the page and not in a glob's small print.
+          #
+          # data/next/* is the new data file, its packed copy, latest.json
+          # and the scanned packages. THE ROOT OF THE ARTIFACT IS STILL
+          # data/: the root is the common parent of everything matched, and
+          # data/*.csv keeps that at data/ whatever is added below it. So
+          # data/next/breakrank.sqlite is stored as next/breakrank.sqlite,
+          # and Data load, which downloads into data/, finds it again at
+          # data/next/breakrank.sqlite. A trial makes no data/next, and
+          # if-no-files-found judges the whole list, not each glob.
           path: |
             data/*.csv
             data/*.json
             data/done.txt
             data/taken_back.sql
+            data/next/*
             !data/holdout.csv
             !data/holdout_manifest.csv
             !data/features.csv
@@ -264,6 +294,31 @@ jobs:
                   f"- {len(scan.get('followed', []))} module name(s) followed, "
                   f"from the list of {scan.get('list_of', '?')}",
                   f"- {len(rows('usage.csv')):,} symbol(s) with a count", ""]
+
+          # scripts/next_bundle.py writes these, or writes nothing at all
+          # when nothing came out since the file the run started from. It is
+          # not made for a trial (the step above says so), so say which of
+          # the three it is and never leave the question open.
+          new_file = data / "next" / "breakrank.sqlite"
+          asked = os.environ.get("PACKAGES", "")
+          trial = asked.isdigit() and int(asked) < len(listed)   # the step's
+          out += ["### The next data file", ""]
+          if trial:
+              out += ["- **not made**: a trial. The file is made for the "
+                      "whole list only", ""]
+          elif new_file.is_file():
+              latest = js("next/latest.json")
+              out += [f"- **made**: `data/next/breakrank.sqlite`, "
+                      f"{new_file.stat().st_size:,} bytes",
+                      f"- packed as `{latest.get('file', '?')}`, "
+                      f"{latest.get('bytes', 0):,} bytes",
+                      "- it is in the artifact. It may be published only "
+                      "after a real load, and only once Data load's last "
+                      "check has held the production table to it", ""]
+          else:
+              out += ["- **nothing new came out**: the run found nothing the "
+                      "file it started from does not already have, so there "
+                      "is no new data file and nothing to publish", ""]
 
           out += ["### For workflow B", "",
                   f"Run ID: **`{os.environ['GITHUB_RUN_ID']}`**", ""]

@@ -4,7 +4,7 @@ name: Data load
 # catch-up: the rehearsal first, then production, BOTH FROM THE SAME ARTIFACT.
 # Never on pull_request, never on push.
 #
-# The secret lives on the three steps that need the database and nowhere
+# The secret lives on the four steps that need the database and nowhere
 # else: not on the job, and not on any step that runs before the
 # requirements are installed. Nothing prints the URL or a piece of it.
 
@@ -130,6 +130,13 @@ jobs:
             # A real load writes the parameter lists or it writes none, and
             # a run of the 500 packages always has them.
             want="$want signatures.csv"
+            # And the new data file, which the last step of this job holds
+            # the table to once the load has been written. A real load takes
+            # the whole list, and for the whole list the run makes one unless
+            # nothing came out since the file it started from. Asked for
+            # here, a missing one stops the job before the write; asked for
+            # at the end, it would be missed until after it.
+            want="$want next/breakrank.sqlite next/latest.json"
           fi
           bad=0
           for f in $want; do
@@ -246,6 +253,57 @@ jobs:
             | tee "$RUNNER_TEMP/load.log"
         shell: bash
 
+      - name: Check the table against the new data file
+        id: afterwards
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          EXPECTED_DB_HOST: ${{ secrets.EXPECTED_DB_HOST }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -o pipefail
+          # AFTER THE LOAD, AND ONLY AFTER A REAL ONE. A dry run wrote
+          # nothing, so the table cannot hold a file made from a run that was
+          # never loaded into it. The branch is here and not in an `if:` so
+          # that this step keeps the default success() — nothing is held to
+          # the table when the load itself did not finish.
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "a dry run: nothing was written, so there is no loaded table"
+            echo "to hold to data/next/breakrank.sqlite. Not checked."
+            exit 0
+          fi
+          # scripts/next_bundle.py made this file from the run's files
+          # without asking any table. --no-run makes the first part of the
+          # check alone: the table has to hold that file, row for row and
+          # release for release. Only then may a person publish it.
+          # Same filter as the other database steps: psycopg names the host
+          # in its own text when a connection fails, and ml/ is not ours to
+          # change. shell: bash means -o pipefail, so the exit code is the
+          # script's and not sed's.
+          python scripts/check_table.py --no-run \
+            --held data/next/breakrank.sqlite 2>&1 \
+            | sed -e "s|$EXPECTED_DB_HOST|<the database host>|g"
+        shell: bash
+
+      # Both checks write every list in full beside the run's files, and the
+      # runner is thrown away with them. A failed job is the one case where
+      # somebody has to read them, so they go up for the 30 days the run's
+      # own artifact lasts. NO SECRET ON THIS STEP, and it needs none: it
+      # copies two json files, and neither holds anything of the database but
+      # its answers. A mistake here must not turn a failure into a different
+      # one, so it is continue-on-error; a dry run, or a job that stopped
+      # before the first check, wrote neither file and uploads nothing.
+      - name: Upload what the checks wrote
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: table-check
+          path: |
+            data/check_table.json
+            data/check_table_after.json
+          if-no-files-found: ignore
+          retention-days: 30
+
       # A mistake here must not turn a good load into a failed one.
       - name: Summary
         if: always()
@@ -256,6 +314,7 @@ jobs:
           RUN_ID: ${{ inputs.run_id }}
           RUN_SHA: ${{ steps.therun.outputs.run_sha }}
           LOADER_SHA: ${{ github.sha }}
+          AFTERWARDS: ${{ steps.afterwards.outcome }}
         run: |
           {
             echo "## Data load"
@@ -309,6 +368,38 @@ jobs:
               echo '```'
             else
               echo "The loader did not run."
+            fi
+            if [ "$DRY_RUN" != "true" ]; then
+              echo
+              echo "### The new data file"
+              echo
+              case "$AFTERWARDS" in
+                success)
+                  echo "The table holds \`data/next/breakrank.sqlite\`, row"
+                  echo "for row and release for release"
+                  echo "(\`check_table.py --no-run\`). **The data file may be"
+                  echo "published.** Publishing it is a step by hand, and"
+                  echo "only after this has passed on **production**."
+                  ;;
+                failure)
+                  echo "**THE DATA WAS LOADED. The table does not hold"
+                  echo "\`data/next/breakrank.sqlite\`: the file and the"
+                  echo "table disagree.**"
+                  echo
+                  echo "- **The new data file must NOT be published.**"
+                  echo "- **The load is already written** — this check runs"
+                  echo "  after it, so nothing here undid anything."
+                  echo "- **Both sides have to look at it** before anything"
+                  echo "  else is loaded or published. The reasons are in"
+                  echo "  the step's log, and in full in"
+                  echo "  \`check_table_after.json\`, in this job's artifact"
+                  echo "  **table-check**."
+                  ;;
+                *)
+                  echo "Not checked (\`$AFTERWARDS\`): the job did not get"
+                  echo "that far. Nothing may be published."
+                  ;;
+              esac
             fi
           } >> "$GITHUB_STEP_SUMMARY"
         shell: bash

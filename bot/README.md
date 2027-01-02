@@ -131,6 +131,7 @@ All optional.
 | `requirements-glob` | `**/requirements*.txt` | The files read from the diff. Several globs may be given, separated by commas. Keep the workflow's `paths` in step with it. |
 | `max-packages` | `10` | The most changed pins checked in one run. |
 | `python-version` | `3.12` | The Python the old versions' wheels are chosen for. Use your project's. |
+| `update-data` | `true` | Whether the newest data file is fetched before the run. Set it to `"false"` if you pin the action to a commit and want the data fixed as well: the run then reads the data file that version carries, and the same pull request gives the same answer however often it is run. |
 
 For example:
 

@@ -18,6 +18,10 @@ inputs:
     description: The Python the old versions' wheels are chosen for; the project's own.
     required: false
     default: "3.12"
+  update-data:
+    description: Whether the newest data file is fetched. "false" keeps the data the pinned version carries.
+    required: false
+    default: "true"
 
 runs:
   using: composite
@@ -37,8 +41,10 @@ runs:
 
     # The newest data, from this repository's releases. Without it the
     # fixer reads the data file it was installed with; its report says when
-    # the data was built.
+    # the data was built. update-data: "false" leaves that file alone, so a
+    # run pinned to a commit reads the same data every time.
     - name: Fetch the newest data
+      if: inputs.update-data == 'true'
       shell: bash
       run: |
         breakrank-fix --update \
