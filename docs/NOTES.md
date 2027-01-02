@@ -16315,3 +16315,17 @@ before its approval, and nothing else.
 - **50.5, the intervals.** The paragraph on the 91 packages was added.
   The API side suggested it for the write-up. It is written down here,
   so that it is fixed before the opening like the rest.
+
+### 50.10 The README and the design document carry the corrected range (2 Jan)
+
+50.4 says that the README, docs/design.md and the website's sentence get
+the second column of its table before the set is opened. The website's
+sentence has it since 2 Jan ("by 2.42x to 4.19x"). With this entry the
+other two have it as well: the README's table of results and the list
+of results in docs/design.md say 2.42x to 4.19x, median 3.58x, at 13 of
+13 dates. Both name the figures that stood there before, 2.53x to 4.82x
+and 4.05x, and say what the difference is: the 123 rows of 50.4. The
+README has them under its limitations.
+
+Nothing was measured for this entry. Every figure in it is one of 50.4.
+The sealed releases are not opened.

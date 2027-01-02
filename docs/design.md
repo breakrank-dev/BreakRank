@@ -125,7 +125,9 @@ level, popularity, a prior by kind of change, and import path length.
 Results:
 
 - The path-length rule beats the popularity baseline at 13 of 13 cut dates,
-  by 2.53× to 4.82× (median 4.05×).
+  by 2.42× to 4.19× (median 3.58×). This counts 123 changes as used whose
+  user the scan of September 2026 had missed. With the labels as they are
+  it is 2.53× to 4.82× (median 4.05×) (NOTES §50.4).
 - The 17-feature LambdaRank model reaches PR-AUC 0.289 against the rule's
   0.265 on the main time split. It is ahead at 4 of 7 dates. The pre-set
   bar (6 of 7 dates and 1.25×) was not met.
