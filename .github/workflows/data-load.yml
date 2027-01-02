@@ -7,6 +7,12 @@ name: Data load
 # The secret lives on the four steps that need the database and nowhere
 # else: not on the job, and not on any step that runs before the
 # requirements are installed. Nothing prints the URL or a piece of it.
+#
+# only_last_check repeats the LAST step alone, after a real load: the two
+# steps that could write are skipped, so that start writes nothing whatever
+# dry_run says. It is for the one case the load itself cannot mend — the
+# last check ended without reaching the database, so nobody yet knows
+# whether the table holds the new data file.
 
 on:
   workflow_dispatch:
@@ -25,6 +31,11 @@ on:
         required: true
         type: boolean
         default: true
+      only_last_check:
+        description: "Write nothing; only hold the table to the new data file (after a real load)"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -114,6 +125,7 @@ jobs:
       - name: Check the files are there and not empty
         env:
           DRY_RUN: ${{ inputs.dry_run }}
+          ONLY_LAST: ${{ inputs.only_last_check }}
         run: |
           # A MISSING FILE MUST STOP THE JOB HERE. ml/db.py exits loudly
           # without usage.csv, but three of these are read in silence:
@@ -126,7 +138,14 @@ jobs:
           #                parameter lists of migration 008 are not written.
           want="usage.csv usage.json usage_packages.csv changes.csv
                 releases.csv run.json done.txt packages.csv"
-          if [ "$DRY_RUN" != "true" ]; then
+          # only_last_check asks for exactly what a real load asks for. It
+          # repeats the last step of one, so the artifact has to be the same
+          # whole run that was loaded — and above all the data file the table
+          # is held to has to be here, whatever dry_run says.
+          if [ "$ONLY_LAST" = "true" ]; then
+            echo "only the last check: the same files as a real load"
+          fi
+          if [ "$DRY_RUN" != "true" ] || [ "$ONLY_LAST" = "true" ]; then
             # A real load writes the parameter lists or it writes none, and
             # a run of the 500 packages always has them.
             want="$want signatures.csv"
@@ -135,7 +154,10 @@ jobs:
             # the whole list, and for the whole list the run makes one unless
             # nothing came out since the file it started from. Asked for
             # here, a missing one stops the job before the write; asked for
-            # at the end, it would be missed until after it.
+            # at the end, it would be missed until after it. With
+            # only_last_check there is no write to come before, but it is
+            # the whole point of that start: without the file there is
+            # nothing to hold the table to.
             want="$want next/breakrank.sqlite next/latest.json"
           fi
           bad=0
@@ -151,9 +173,10 @@ jobs:
           [ "$bad" -eq 0 ] || { echo "the run is not whole; nothing is loaded"; exit 1; }
         shell: bash
 
-      - name: Refuse a partial run for a real load
+      - name: Refuse a partial run for a real load or the last check
         env:
           DRY_RUN: ${{ inputs.dry_run }}
+          ONLY_LAST: ${{ inputs.only_last_check }}
         run: |
           # A trial run carries the same artifact name as a full one, and its
           # check was made with --partial: only its own packages were judged
@@ -163,7 +186,15 @@ jobs:
           asked=$(jq -r '.packages // 0' data/run.json)
           echo "the run was started on $asked of the list's $whole packages"
           if [ "$asked" -lt "$whole" ]; then
-            if [ "$DRY_RUN" = "true" ]; then
+            # only_last_check first: that mode refuses a trial whatever
+            # dry_run says, because a trial was never loaded into anything
+            # and has no next data file for the table to be held to.
+            if [ "$ONLY_LAST" = "true" ]; then
+              echo "only the last check takes the whole list; this run has"
+              echo "$asked of $whole. A trial is never loaded, so no table"
+              echo "can hold its data file"
+              exit 1
+            elif [ "$DRY_RUN" = "true" ]; then
               echo "a dry run of a partial run: allowed, and nothing is written"
             else
               echo "a real load takes the whole list; this run has $asked of $whole"
@@ -219,6 +250,20 @@ jobs:
         shell: bash
 
       - name: Check the run against the table
+        # Skipped by only_last_check. This check asks whether the run may be
+        # loaded, and after a real load the answer is no: the table now holds
+        # this scan's usage counts and not the published file's, so it stops
+        # with about 400 row_differs. That is why the last check cannot be
+        # repeated by starting the workflow again in the ordinary way.
+        #
+        # format('{0}', …) and not the input on its own: it compares the
+        # value as a string, which holds both for the boolean `inputs` gives
+        # a typed input and for the "true"/"false" an input is handed
+        # through as elsewhere. The same condition is on Load, where getting
+        # it wrong would be getting a write wrong. success() is spelled out
+        # because an `if:` of its own would otherwise drop it, and neither
+        # step may run after something before it has failed.
+        if: success() && format('{0}', inputs.only_last_check) != 'true'
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           EXPECTED_DB_HOST: ${{ secrets.EXPECTED_DB_HOST }}
@@ -233,17 +278,30 @@ jobs:
         shell: bash
 
       - name: Load
+        # Skipped by only_last_check: this is the one step of the job that
+        # writes, and that start must write nothing whatever dry_run says.
+        if: success() && format('{0}', inputs.only_last_check) != 'true'
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           EXPECTED_DB_HOST: ${{ secrets.EXPECTED_DB_HOST }}
           DRY_RUN: ${{ inputs.dry_run }}
+          ONLY_LAST: ${{ inputs.only_last_check }}
         run: |
           set -o pipefail
           # --path-scores, and NOT --no-usage: this run has a usage scan of
           # its own rows, and data/usage.json says which scan it is. The log
           # is kept for the summary, so the host is taken out before it is
           # written and not only before it is printed.
-          if [ "$DRY_RUN" = "true" ]; then
+          #
+          # ONLY_LAST is read here as well, though the `if:` above means this
+          # step does not run at all when it is true. Two locks and not one:
+          # were the condition ever lost in an edit, the loader would still
+          # be given --dry-run and write nothing.
+          if [ "$ONLY_LAST" = "true" ]; then
+            echo "only the last check: this step should have been skipped."
+            echo "Running the loader with --dry-run, which writes nothing."
+            set -- --path-scores --dry-run
+          elif [ "$DRY_RUN" = "true" ]; then
             set -- --path-scores --dry-run
           else
             set -- --path-scores
@@ -259,18 +317,33 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           EXPECTED_DB_HOST: ${{ secrets.EXPECTED_DB_HOST }}
           DRY_RUN: ${{ inputs.dry_run }}
+          ONLY_LAST: ${{ inputs.only_last_check }}
         run: |
           set -o pipefail
-          # AFTER THE LOAD, AND ONLY AFTER A REAL ONE. A dry run wrote
-          # nothing, so the table cannot hold a file made from a run that was
-          # never loaded into it. The branch is here and not in an `if:` so
-          # that this step keeps the default success() — nothing is held to
-          # the table when the load itself did not finish.
-          if [ "$DRY_RUN" = "true" ]; then
+          # AFTER THE LOAD, AND ONLY AFTER A REAL ONE — or on its own, when
+          # only_last_check repeats it for a load an earlier start wrote. A
+          # dry run that is not that wrote nothing, so the table cannot hold
+          # a file made from a run that was never loaded into it. The branch
+          # is here and not in an `if:` so that this step keeps the default
+          # success() — nothing is held to the table when the load itself did
+          # not finish.
+          if [ "$ONLY_LAST" != "true" ] && [ "$DRY_RUN" = "true" ]; then
             echo "a dry run: nothing was written, so there is no loaded table"
             echo "to hold to data/next/breakrank.sqlite. Not checked."
             exit 0
           fi
+          if [ "$ONLY_LAST" = "true" ]; then
+            echo "only the last check: nothing was written in this start, and"
+            echo "the table is held to the data file of an earlier load"
+          fi
+          # An old answer must not be read as this start's. The script writes
+          # data/check_table_after.json only once it has really compared the
+          # two, so its absence afterwards means the comparison never
+          # happened — the database out of reach, say. That only tells the
+          # two apart if nothing else can have left the file here, so it goes
+          # first. (The run's artifact does not carry one, but a file the
+          # summary reads this much into is not left to that.)
+          rm -f data/check_table_after.json
           # scripts/next_bundle.py made this file from the run's files
           # without asking any table. --no-run makes the first part of the
           # check alone: the table has to hold that file, row for row and
@@ -290,8 +363,10 @@ jobs:
       # own artifact lasts. NO SECRET ON THIS STEP, and it needs none: it
       # copies two json files, and neither holds anything of the database but
       # its answers. A mistake here must not turn a failure into a different
-      # one, so it is continue-on-error; a dry run, or a job that stopped
-      # before the first check, wrote neither file and uploads nothing.
+      # one, so it is continue-on-error; a dry run, a job that stopped before
+      # the first check, and a last check that never reached the database
+      # wrote no file of their own and upload nothing. only_last_check skips
+      # the first check, so at most check_table_after.json goes up there.
       - name: Upload what the checks wrote
         if: failure()
         continue-on-error: true
@@ -315,12 +390,19 @@ jobs:
           RUN_SHA: ${{ steps.therun.outputs.run_sha }}
           LOADER_SHA: ${{ github.sha }}
           AFTERWARDS: ${{ steps.afterwards.outcome }}
+          ONLY_LAST: ${{ inputs.only_last_check }}
         run: |
           {
             echo "## Data load"
             echo
             echo "- target: **$TARGET**"
-            if [ "$DRY_RUN" = "true" ]; then
+            if [ "$ONLY_LAST" = "true" ]; then
+              echo "- **only the last check — NOTHING WAS WRITTEN IN THIS"
+              echo "  START.** No data was loaded here: the load step and the"
+              echo "  check of the run against the table were both skipped."
+              echo "  This start holds the table to the new data file of a"
+              echo "  load an earlier start wrote."
+            elif [ "$DRY_RUN" = "true" ]; then
               echo "- **a dry run** — nothing was written"
             else
               echo "- **a real load**"
@@ -366,34 +448,94 @@ jobs:
               echo '```'
               tail -n 40 "$RUNNER_TEMP/load.log"
               echo '```'
+            elif [ "$ONLY_LAST" = "true" ]; then
+              echo "The loader was not started: this start only repeated the"
+              echo "last check. Its counts are in the log of the load itself."
             else
               echo "The loader did not run."
             fi
-            if [ "$DRY_RUN" != "true" ]; then
+            if [ "$ONLY_LAST" = "true" ] || [ "$DRY_RUN" != "true" ]; then
               echo
               echo "### The new data file"
               echo
-              case "$AFTERWARDS" in
+              # A FAILED LAST CHECK IS TWO DIFFERENT THINGS, and the file
+              # tells them apart: check_table.py --no-run writes
+              # check_table_after.json once it has compared the table with
+              # the file, and the step deletes any older one before it runs.
+              # So: the file is there — they were compared and they
+              # disagree. The file is not there — the script ended before
+              # the comparison (no database, an unreadable data file) and
+              # nobody knows yet whether they agree.
+              after="$AFTERWARDS"
+              if [ "$after" = "failure" ] \
+                 && [ ! -f data/check_table_after.json ]; then
+                after="not_made"
+              fi
+              case "$after" in
                 success)
                   echo "The table holds \`data/next/breakrank.sqlite\`, row"
                   echo "for row and release for release"
                   echo "(\`check_table.py --no-run\`). **The data file may be"
                   echo "published.** Publishing it is a step by hand, and"
                   echo "only after this has passed on **production**."
+                  if [ "$ONLY_LAST" = "true" ]; then
+                    echo
+                    echo "This was the check repeated on its own. The load it"
+                    echo "belongs to was written by an earlier start; this"
+                    echo "one only asked the question again."
+                  fi
                   ;;
                 failure)
-                  echo "**THE DATA WAS LOADED. The table does not hold"
-                  echo "\`data/next/breakrank.sqlite\`: the file and the"
-                  echo "table disagree.**"
+                  if [ "$ONLY_LAST" = "true" ]; then
+                    echo "**The table does not hold"
+                    echo "\`data/next/breakrank.sqlite\`: the file and the"
+                    echo "table disagree.** They were compared, and the"
+                    echo "answer is no. The data an earlier start loaded is"
+                    echo "written; this start wrote nothing and undid"
+                    echo "nothing."
+                  else
+                    echo "**THE DATA WAS LOADED. The table does not hold"
+                    echo "\`data/next/breakrank.sqlite\`: the file and the"
+                    echo "table disagree.**"
+                  fi
                   echo
                   echo "- **The new data file must NOT be published.**"
-                  echo "- **The load is already written** — this check runs"
-                  echo "  after it, so nothing here undid anything."
+                  if [ "$ONLY_LAST" != "true" ]; then
+                    echo "- **The load is already written** — this check runs"
+                    echo "  after it, so nothing here undid anything."
+                  fi
                   echo "- **Both sides have to look at it** before anything"
                   echo "  else is loaded or published. The reasons are in"
                   echo "  the step's log, and in full in"
                   echo "  \`check_table_after.json\`, in this job's artifact"
                   echo "  **table-check**."
+                  ;;
+                not_made)
+                  echo "**THE CHECK COULD NOT BE MADE. It is not known"
+                  echo "whether the table holds"
+                  echo "\`data/next/breakrank.sqlite\`.**"
+                  echo
+                  echo "\`check_table.py --no-run\` ended without writing"
+                  echo "\`check_table_after.json\`, which it writes whenever"
+                  echo "it has really compared the two. So it stopped before"
+                  echo "the comparison — the database out of reach, for"
+                  echo "example."
+                  echo
+                  echo "- **This is not a disagreement.** Nobody knows yet"
+                  echo "  whether the file and the table agree."
+                  if [ "$ONLY_LAST" != "true" ]; then
+                    echo "- **The data was loaded** — this check runs after"
+                    echo "  the load, so the write stands. Nothing here"
+                    echo "  undid it."
+                  fi
+                  echo "- **The data file must NOT be published** until the"
+                  echo "  check has been made and has passed."
+                  echo "- **Repeat it: start Data load again with"
+                  echo "  \`only_last_check: true\`**, the same \`run_id\`"
+                  echo "  and the same \`target\`. That start loads nothing"
+                  echo "  and writes nothing; it only asks the question"
+                  echo "  again."
+                  echo "- The step's log says what went wrong."
                   ;;
                 *)
                   echo "Not checked (\`$AFTERWARDS\`): the job did not get"
