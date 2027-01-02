@@ -45,8 +45,22 @@ on production. Then, once and not per database:
    Until then the file is a candidate: the rehearsal passing says nothing
    about production's table, and it is production's table the site reads.
    The load's summary says in so many words whether the file may be
-   published or must not be. What publishing is — one GitHub release with
+   published or must not be — and when the check could not be made at all,
+   it says that instead of either, because then nothing is known yet. The
+   file waits until the check has been repeated with `only_last_check` and
+   has passed. What publishing is — one GitHub release with
    the tag `data`, `latest.json` replaced — is NOTES §47.4, the API side's.
+
+**A dry run of a trial has to come before the first real load into that
+database.** Rehearsing the workflow on a small run is only possible while
+the table still matches the published data file. Once a real load has been
+written there, **no run that started from the old published file gets past
+Check the run against the table in that database any more** — the trial's
+rows carry the old counts and the table has the new ones, so it stops with
+`row_differs`, exactly as a second start of the real run does. That stays
+so until a new data file is published and runs start from it. So: rehearse
+first, load second. There is nothing to undo if you find out the other way
+round; you simply cannot rehearse there again until then.
 
 Step 2 is per database, not per catch-up: each table holds its own rows and
 each has to have the withdrawn verdicts taken out of it before anything is
@@ -129,6 +143,7 @@ Actions → **Data load** → Run workflow, from `main`.
 | `run_id` | the run ID from Data run's summary, digits only |
 | `target` | `rehearsal` or `production` |
 | `dry_run` | `true` first, then `false` |
+| `only_last_check` | `false` for both of those. `true` only to **repeat the last check** of a load that was already written — see below |
 
 Each of the two environments holds its own secrets, made by hand:
 
@@ -144,6 +159,39 @@ The secret is on four steps — the guard, the check of the run against the
 table, the load, and the check of the table against the new data file — and
 on none of the others, and never on the job. The requirements are installed
 before any of the four.
+
+### Repeating the last check on its own: `only_last_check`
+
+The last step of a real load asks `check_table.py --no-run` whether the
+table holds `data/next/breakrank.sqlite`, row for row and release for
+release. That is the one answer step 5 waits on. **Use
+`only_last_check: true` when that step failed without reaching the
+database** — the summary says so in so many words — and for nothing else.
+
+A start with `only_last_check: true` **writes nothing at all**, whatever
+`dry_run` says:
+
+- **Check the run against the table** and **Load** are both skipped. The
+  load is the only step of the job that can write, and it does not run.
+- Everything before them stays: main only, the run ID, the download, the
+  file check, the guard for the host and the user, and the environment with
+  its approval. The same `run_id` and the same `target` as the load being
+  repeated, always.
+- The file check asks for exactly what a real load asks for, including
+  `next/breakrank.sqlite` and `next/latest.json`, and a trial is refused.
+  A trial is never loaded into anything, so no table can hold its data file.
+- The last step then runs and says what it finds. The summary says at the
+  top that nothing was written in this start.
+
+It may be started as often as you like: it only asks a question.
+
+**Why the ordinary way does not work.** Starting Data load again with
+`dry_run: true` stops earlier, at **Check the run against the table** —
+that check asks whether the run *may be loaded*, and once it has been, the
+answer is no. The table now holds this scan's usage counts instead of the
+published file's, so it stops with about 400 `row_differs`. Nothing is
+wrong; it is the guard that keeps a load from being written twice by
+accident. `only_last_check` skips that question because it is not asking it.
 
 ---
 
@@ -173,19 +221,20 @@ before any of the four.
 | **Check the run is a successful Data run on main** | the ID is not a Data run, did not finish, did not succeed, or did not run on main |
 | **Download the run** | that run has no `data-run` artifact: it failed, or its 30 days are up |
 | **Check the files are there** | the artifact is not whole. A missing usage file is the one that matters most: without `usage.json` the loader would load the counts and *not* set to 0 the names this scan did not find, leaving an older scan's numbers in the table beside the new ones, and say nothing about it |
-| **Check the files are there** — `next/breakrank.sqlite`, `next/latest.json` | a real load only. The run made no next data file: it was a trial, or nothing came out since the published file, or that step failed. Asked for here so that a missing file stops the job **before** the write, and not after it. A dry run does not ask for them |
-| **Refuse a partial run for a real load** | the run was a trial. Dry-run it if you like; a real load takes the whole list |
+| **Check the files are there** — `next/breakrank.sqlite`, `next/latest.json` | a real load, or `only_last_check`. The run made no next data file: it was a trial, or nothing came out since the published file, or that step failed. Asked for here so that a missing file stops the job **before** the write, and not after it. A plain dry run does not ask for them |
+| **Refuse a partial run for a real load or the last check** | the run was a trial. Dry-run it if you like; a real load takes the whole list, and so does `only_last_check` — a trial is never loaded, so no table holds its data file |
 | **Guard** — "the host did not match" | `DATABASE_URL` and `EXPECTED_DB_HOST` disagree: the wrong environment, or the wrong URL in it |
 | **Guard** — "the user did not match" | the URL is not `breakrank_load`'s. The owner's connection is for step 2 by hand, never for a workflow |
 | **Guard** — "could not be read as a URL" | the secret is not a URL. Nothing of its value is printed, by design |
 | **Check the run against the table** — `not_taken_back` | **step 2 was not run on this database.** The table still holds a verdict `taken_back.txt` withdraws |
 | **Check the run against the table** — `row_differs` on `user_count` | **this run has already been loaded into this database.** The table now holds this scan's counts, which are not the published file's, so the check refuses until a new data file is published. Expected, and the reason a load cannot be repeated by accident |
+| **Check the run against the table** — about 400 `row_differs`, every one of them in `user_count` and `alias_user_count` alone | the same thing, and what a second start of the same run looks like: **"already loaded", not damage.** The counts are the only thing a load writes that the published data file does not carry, so they are the only thing that can differ. Nothing is to be mended and nothing is to be reloaded. If you are here to repeat the **last** check, start again with `only_last_check: true`, which does not ask this question. A `row_differs` in anything else, or a `release_missing`, is the row below and not this |
 | **Check the run against the table** — `release_missing`, `verdict_differs` | the table is not the one the published data file was built from. The wrong database, or rows changed outside the pipeline |
 | **Load** — "the table has no model_run row 'path-length'" | the target is not a real copy of production. `--path-scores` writes scores under a `model_run` row that has to be there; it is written once, from the machine that trains |
 | **Load** — "the usage scan is not finished" | `usage.json` has no `finished_at`: the scan ended on the 5% rule. That run cannot be loaded |
 | **Load** — "the usage scan was made for another changes.csv" | the scan and the run in the artifact are not one pair |
 | **Load** — "this is not the file the usage scan wrote", and `usage.json` "says None" | **a run made before `usage_sha256` existed cannot be loaded any more** (NOTES §48). Its `usage.json` has no `usage_sha256`, so nobody can say whether `usage.csv` is whole, and every name a cut-off file lacks would be set to 0 — which reads as "nobody imports it". `ml/db.py` (`load_scan`) refuses it: `None` is not the sha256 it computes. `--no-usage` would load it without any counts, and this workflow never passes that. There is nothing to mend; the run is made again |
-| **Check the table against the new data file** | **THE LOAD IS ALREADY WRITTEN.** This step runs after it, only on a real load, and it asks `check_table.py --no-run` whether the table holds `data/next/breakrank.sqlite`, row for row and release for release. A failure means the file and the table disagree about what was just loaded. **The data file must not be published**, nothing else may be loaded, and both sides have to look at it. The reasons are in the step's log, and in full in `check_table_after.json`, which a failed job uploads as the artifact **`table-check`**, kept 30 days — with `check_table.json` from the check before the load beside it, when that one got that far. The summary says all of this in bold |
+| **Check the table against the new data file** | **THE LOAD IS ALREADY WRITTEN.** This step runs after it, on a real load or on its own with `only_last_check`, and it asks `check_table.py --no-run` whether the table holds `data/next/breakrank.sqlite`, row for row and release for release. **It fails for two different reasons, and they are not the same thing at all** — the next section tells them apart. Either way **the data file must not be published.** The reasons are in the step's log, and in full in `check_table_after.json`, which a failed job uploads as the artifact **`table-check`**, kept 30 days — with `check_table.json` from the check before the load beside it, when that one got that far |
 
 A failed **Summary** step fails nothing: both are `continue-on-error`, because
 a mistake in a summary must not turn a good run or a good load into a failed
@@ -200,6 +249,30 @@ database but its answers.
 
 When the last check **passes**, the summary says that the data file may be
 published. On production that is the go-ahead for step 5 of the order above.
+
+### The two reasons a last check fails
+
+`check_table.py --no-run` writes `data/check_table_after.json` **only once
+it has really compared the table with the file**: it connects first, reads
+the table, and writes the file after. So an ended-in-1 with no file means
+it never got as far as comparing. The step deletes any older one before it
+runs, so the file that is there is this start's or there is none.
+
+The summary reads exactly that, and says which of the two happened:
+
+| | **the file and the table disagree** | **the check could not be made** |
+|---|---|---|
+| `check_table_after.json` | written, and in the **`table-check`** artifact | not written, and nothing to upload |
+| what is known | the comparison was made, and the answer is no | **nothing.** Nobody yet knows whether they agree |
+| why | the table does not hold what the file says was loaded into it | the script stopped before comparing — the database out of reach, most likely; an unreadable data file otherwise |
+| what to do | **both sides look at it** before anything else is loaded or published. The lists are in `check_table_after.json` | **ask again**: start Data load with `only_last_check: true`, the same `run_id`, the same `target`. Then read the answer |
+
+In both cases **the data file must not be published**, and in both cases a
+real load's write stands: this check runs after the load and undoes nothing.
+What is different is what you have learnt. A disagreement is a finding and
+wants two people; a check that could not be made is an unanswered question
+and wants one more start. Until `only_last_check` has passed, nothing is
+known either way, and the file stays a candidate.
 
 ---
 
